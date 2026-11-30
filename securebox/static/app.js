@@ -3,6 +3,8 @@
 const state = {
   csrf: "", username: "", config: null, selectedItem: null, items: [], nextCursor: null,
   itemsRequestId: 0, itemsLoading: false, itemsAppending: false,
+  detailItem: null,
+  discoveryFilter: "All content",
 };
 const $ = (selector) => document.querySelector(selector);
 const authView = $("#auth-view");
@@ -121,9 +123,11 @@ async function api(path, options = {}) {
 function showApp(username) {
   state.username = username;
   $("#welcome").textContent = `Signed in as ${username}`;
+  showWorkspacePage("files");
   setAppMessage("");
   authView.classList.add("hidden");
   appView.classList.remove("hidden");
+  renderDemoSharing();
   loadItems();
 }
 
@@ -162,6 +166,140 @@ function createAction(label, action, danger = false) {
   return button;
 }
 
+const DEMO_STORE_KEY = "securebox-demo-sharing-v1";
+function readDemoStore() {
+  try {
+    const value = JSON.parse(localStorage.getItem(DEMO_STORE_KEY) || "{}");
+    return { publications: Array.isArray(value.publications) ? value.publications : [], requests: Array.isArray(value.requests) ? value.requests : [] };
+  } catch (_) { return { publications: [], requests: [] }; }
+}
+function writeDemoStore(value) {
+  try { localStorage.setItem(DEMO_STORE_KEY, JSON.stringify(value)); return true; }
+  catch (_) { setAppMessage("Browser storage is unavailable, so this demo change could not be saved.", true); return false; }
+}
+function newDemoId() { return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (content !== undefined) node.textContent = content;
+  return node;
+}
+function renderDemoSharing() {
+  const demo = readDemoStore();
+  const search = $(".catalog-search input").value.trim().toLowerCase();
+  const discoverList = $("#discover-list");
+  discoverList.replaceChildren();
+  const visible = demo.publications.filter((pub) => {
+    const matchesSearch = [pub.title, pub.description, pub.owner, ...(pub.keywords || [])].join(" ").toLowerCase().includes(search);
+    const category = pub.category === "Research paper" ? "Documents" : `${pub.category}s`;
+    const matchesFilter = state.discoveryFilter === "All content" || state.discoveryFilter === category;
+    return pub.published && matchesSearch && matchesFilter;
+  });
+  visible.forEach((pub) => {
+    const row = element("article", "publication-row");
+    const meta = element("p", "publication-meta", `${pub.category} · ${pub.owner} · ${new Date(pub.updatedAt).toLocaleDateString()}`);
+    const title = element("h3", "", pub.title);
+    const description = element("p", "publication-description", pub.description);
+    const tags = element("p", "publication-tags", (pub.keywords || []).map((word) => `#${word}`).join("  "));
+    const actions = element("div", "publication-actions");
+    actions.append(element("span", "restricted-badge", `Restricted access · ${pub.fileName.split(".").pop().toUpperCase()}`));
+    if (pub.owner === state.username) actions.append(element("span", "owner-badge", "Your publication"));
+    else actions.append(createAction("Request access", () => requestPublicationAccess(pub)));
+    row.append(meta, title, description, tags, actions);
+    discoverList.appendChild(row);
+  });
+  $("#discover-empty").classList.toggle("hidden", visible.length > 0);
+
+  const own = demo.publications.filter((pub) => pub.owner === state.username);
+  renderPublicationRows("#my-publications-list", own, (pub, actions) => {
+    actions.append(createAction("View in Discover", () => { showWorkspacePage("explore"); closeWorkspaceNav(); }));
+    actions.append(createAction(pub.published ? "Unpublish" : "Publish", () => toggleDemoPublication(pub)));
+  });
+  $("#my-publications-empty").classList.toggle("hidden", own.length > 0);
+
+  const myRequests = demo.requests.filter((request) => request.owner === state.username || request.requester === state.username);
+  const requestList = $("#requests-list");
+  requestList.replaceChildren();
+  myRequests.forEach((request) => {
+    const row = element("article", "publication-row request-row");
+    const incoming = request.owner === state.username;
+    row.append(element("p", "publication-meta", `${incoming ? "Incoming" : "Outgoing"} · ${request.status.toUpperCase()} · ${incoming ? request.requester : request.owner}`));
+    row.append(element("h3", "", request.title), element("p", "publication-description", `Purpose: ${request.purpose}`));
+    const actions = element("div", "publication-actions");
+    if (incoming && request.status === "pending") {
+      actions.append(createAction("Reject", () => updateDemoRequest(request.id, "rejected"), true));
+      actions.append(createAction("Approve & generate package", () => approveDemoRequest(request.id)));
+    }
+    if (incoming && request.packageText) {
+      actions.append(createAction("Download key package", () => downloadDemoPackage(request)));
+      const disclosure = element("details", "package-disclosure");
+      disclosure.appendChild(element("summary", "", "View package contents"));
+      disclosure.appendChild(element("pre", "", request.packageText));
+      row.appendChild(disclosure);
+    }
+    if (!incoming && request.status === "awaiting_key") actions.append(element("span", "restricted-badge", "Approved · still locked until package import"));
+    row.appendChild(actions);
+    requestList.appendChild(row);
+  });
+  $("#requests-empty").classList.toggle("hidden", myRequests.length > 0);
+
+  const shared = demo.requests.filter((request) => request.requester === state.username && request.status === "active");
+  renderPublicationRows("#shared-list", shared, (_request, actions) => actions.append(element("span", "owner-badge", "Demo access imported")));
+  $("#shared-empty").classList.toggle("hidden", shared.length > 0);
+}
+function renderPublicationRows(selector, publications, addActions) {
+  const list = $(selector);
+  list.replaceChildren();
+  publications.forEach((pub) => {
+    const row = element("article", "publication-row");
+    row.append(element("p", "publication-meta", `${pub.category} · ${pub.fileName || pub.title}`));
+    row.append(element("h3", "", pub.title));
+    row.append(element("p", "publication-description", pub.description || `Access requested by ${pub.requester}`));
+    const actions = element("div", "publication-actions");
+    addActions(pub, actions);
+    row.appendChild(actions);
+    list.appendChild(row);
+  });
+}
+function requestPublicationAccess(pub) {
+  const demo = readDemoStore();
+  if (demo.requests.some((request) => request.publicationId === pub.id && request.requester === state.username && ["pending", "awaiting_key", "active"].includes(request.status))) {
+    setAppMessage("You already have an open request for this publication."); return;
+  }
+  const purpose = window.prompt("Tell the publisher why you need access to this file:");
+  if (!purpose?.trim()) return;
+  demo.requests.unshift({ id: newDemoId(), publicationId: pub.id, title: pub.title, category: pub.category, fileName: pub.fileName, owner: pub.owner, requester: state.username, purpose: purpose.trim(), status: "pending", createdAt: new Date().toISOString() });
+  if (writeDemoStore(demo)) { renderDemoSharing(); setAppMessage("Demo access request sent to the publisher."); }
+}
+function updateDemoRequest(id, status) {
+  const demo = readDemoStore();
+  const request = demo.requests.find((entry) => entry.id === id);
+  if (request) request.status = status;
+  if (writeDemoStore(demo)) renderDemoSharing();
+}
+function approveDemoRequest(id) {
+  const demo = readDemoStore();
+  const request = demo.requests.find((entry) => entry.id === id && entry.owner === state.username);
+  if (!request) return;
+  request.status = "awaiting_key";
+  // Deliberately fake package: this UI demo has no cryptographic key service.
+  request.packageText = JSON.stringify({ version: 1, demo_only: true, grant_id: `demo-${request.id}`, publication_id: request.publicationId, recipient: request.requester, algorithm: "RSA-OAEP-SHA256 (simulated)", encrypted_key: "DEMO-PACKAGE-NOT-A-REAL-KEY" }, null, 2);
+  if (writeDemoStore(demo)) renderDemoSharing();
+}
+function downloadDemoPackage(request) {
+  const blob = new Blob([request.packageText], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url; link.download = "securebox-demo-access.sbkey"; link.click();
+  URL.revokeObjectURL(url);
+}
+function toggleDemoPublication(publication) {
+  const demo = readDemoStore();
+  const current = demo.publications.find((entry) => entry.id === publication.id);
+  if (current) current.published = !current.published;
+  if (writeDemoStore(demo)) renderDemoSharing();
+}
+
 function renderItem(item) {
   const row = document.createElement("tr");
   addCell(row, item.name);
@@ -180,10 +318,71 @@ function renderItem(item) {
   }
   const actions = document.createElement("td");
   actions.className = "item-actions";
+  actions.appendChild(createAction("Details", () => openItemDetails(item)));
   if (item.status === "complete") actions.appendChild(createAction("Compare", () => openComparison(item)));
   actions.appendChild(createAction("Delete", () => deleteItem(item), true));
   row.appendChild(actions);
   return row;
+}
+
+function openItemDetails(item) {
+  state.detailItem = item;
+  const demo = readDemoStore();
+  const publication = demo.publications.find((entry) => entry.itemId === item.id && entry.owner === state.username);
+  $("#item-detail-title").textContent = item.name;
+  $("#item-detail-meta").textContent = `${item.kind === "profile" ? "Private profile" : item.name.split(".").pop().toUpperCase()} · ${formatSize(item.size_bytes)} · ${item.status}`;
+  $("#publish-enabled").checked = Boolean(publication?.published);
+  $("#publish-enabled").disabled = item.status !== "complete";
+  $("#publication-fields").classList.toggle("hidden", !publication?.published);
+  $("#publication-title").required = Boolean(publication?.published);
+  $("#publication-description").required = Boolean(publication?.published);
+  $("#publication-title").value = publication?.title || item.name.replace(/\.[^.]+$/, "");
+  $("#publication-description").value = publication?.description || "";
+  $("#publication-category").value = publication?.category || (item.name.toLowerCase().endsWith(".pdf") ? "Research paper" : "Document");
+  $("#publication-keywords").value = (publication?.keywords || []).join(", ");
+  $("#owner-key-fingerprint").textContent = `Owner: ${state.username} · Item ID: ${item.id}`;
+  $("#item-detail-panel").classList.remove("hidden");
+  setMessage("#publication-message", "");
+}
+
+function closeItemDetails() {
+  $("#item-detail-panel").classList.add("hidden");
+  state.detailItem = null;
+}
+
+function saveItemPublication(event) {
+  event.preventDefault();
+  const item = state.detailItem;
+  if (!item) return;
+  const demo = readDemoStore();
+  const existingIndex = demo.publications.findIndex((entry) => entry.itemId === item.id && entry.owner === state.username);
+  if (item.status !== "complete" && $("#publish-enabled").checked) {
+    setMessage("#publication-message", "Wait until file processing is complete before publishing.", true); return;
+  }
+  if (!$("#publish-enabled").checked) {
+    if (existingIndex !== -1) demo.publications.splice(existingIndex, 1);
+    if (writeDemoStore(demo)) {
+      setMessage("#publication-message", "Publication removed from Discover.");
+      renderDemoSharing();
+    }
+    return;
+  }
+  const title = $("#publication-title").value.trim();
+  const description = $("#publication-description").value.trim();
+  if (!title || !description) { setMessage("#publication-message", "Add a title and description to publish this item.", true); return; }
+  const publication = {
+    id: existingIndex === -1 ? newDemoId() : demo.publications[existingIndex].id,
+    itemId: item.id, owner: state.username, fileName: item.name, fileSize: item.size_bytes,
+    title, description, category: $("#publication-category").value,
+    keywords: $("#publication-keywords").value.split(",").map((word) => word.trim()).filter(Boolean),
+    published: true, updatedAt: new Date().toISOString(),
+  };
+  if (existingIndex === -1) demo.publications.unshift(publication);
+  else demo.publications[existingIndex] = publication;
+  if (writeDemoStore(demo)) {
+    setMessage("#publication-message", "Published to Discover. Only this title and description are listed publicly.");
+    renderDemoSharing();
+  }
 }
 
 function updateLoadMore() {
@@ -225,6 +424,7 @@ async function loadItems({ append = false } = {}) {
     state.nextCursor = typeof result.next_cursor === "string" && result.next_cursor ? result.next_cursor : null;
     for (const item of visibleItems) $("#file-list").appendChild(renderItem(item));
     $("#empty-state").classList.toggle("hidden", state.items.length > 0);
+    renderDemoSharing();
     setAppMessage("");
   } catch (error) {
     if (requestId !== state.itemsRequestId) return;
@@ -496,11 +696,71 @@ async function bootstrap() {
 $("#show-login").addEventListener("click", () => switchAuth(false));
 $("#show-register").addEventListener("click", () => switchAuth(true));
 document.querySelectorAll(".sidebar-link").forEach((link) => {
-  link.addEventListener("click", () => {
-    document.querySelectorAll(".sidebar-link").forEach((candidate) => candidate.classList.remove("active"));
-    link.classList.add("active");
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    showWorkspacePage(link.dataset.page);
+    closeWorkspaceNav();
   });
 });
+$("#publish-enabled").addEventListener("change", (event) => {
+  const enabled = event.currentTarget.checked;
+  $("#publication-fields").classList.toggle("hidden", !enabled);
+  $("#publication-title").required = enabled;
+  $("#publication-description").required = enabled;
+});
+$("#publication-form").addEventListener("submit", saveItemPublication);
+$("#close-item-detail").addEventListener("click", closeItemDetails);
+$("#close-item-detail-footer").addEventListener("click", closeItemDetails);
+$("#item-detail-panel").addEventListener("click", (event) => { if (event.target === $("#item-detail-panel")) closeItemDetails(); });
+$(".catalog-search input").addEventListener("input", renderDemoSharing);
+document.querySelectorAll(".filter-chip").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll(".filter-chip").forEach((candidate) => candidate.classList.remove("active"));
+  button.classList.add("active");
+  state.discoveryFilter = button.textContent.trim();
+  renderDemoSharing();
+}));
+$("#import-package-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  try {
+    const packageData = JSON.parse($("#access-package-input").value);
+    const requestId = typeof packageData.grant_id === "string" ? packageData.grant_id.replace(/^demo-/, "") : "";
+    const demo = readDemoStore();
+    const request = demo.requests.find((entry) => entry.id === requestId && entry.requester === state.username && entry.status === "awaiting_key");
+    if (!packageData.demo_only || packageData.recipient !== state.username || !request) throw new Error("This demo package doesn't match an approved request for this account.");
+    request.status = "active";
+    if (writeDemoStore(demo)) {
+      $("#access-package-input").value = "";
+      setMessage("#import-package-message", "Demo package imported. The request is marked active; actual file decryption needs the backend key service.");
+      renderDemoSharing();
+    }
+  } catch (error) { setMessage("#import-package-message", error instanceof SyntaxError ? "Paste the contents of the .sbkey package." : error.message, true); }
+});
+function showWorkspacePage(page) {
+  const panels = document.querySelectorAll(".page-panel");
+  const links = document.querySelectorAll(".sidebar-link[data-page]");
+  panels.forEach((panel) => panel.classList.toggle("hidden", panel.dataset.page !== page));
+  links.forEach((link) => {
+    const active = link.dataset.page === page;
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+const navTrigger = $("#nav-trigger");
+const workspaceNav = $("#workspace-nav");
+const navBackdrop = $("#nav-backdrop");
+function setWorkspaceNav(open) {
+  navTrigger.setAttribute("aria-expanded", String(open));
+  navTrigger.setAttribute("aria-label", open ? "Close navigation" : "Open navigation");
+  workspaceNav.classList.toggle("nav--active", open);
+  navBackdrop.classList.toggle("hidden", !open);
+  document.body.classList.toggle("nav-open", open);
+}
+function closeWorkspaceNav() { setWorkspaceNav(false); }
+navTrigger.addEventListener("click", () => setWorkspaceNav(navTrigger.getAttribute("aria-expanded") !== "true"));
+navBackdrop.addEventListener("click", closeWorkspaceNav);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeWorkspaceNav(); });
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const formElement = event.currentTarget;
@@ -556,6 +816,7 @@ $("#compare-panel").addEventListener("click", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !$("#compare-panel").classList.contains("hidden")) closeComparison();
+  if (event.key === "Escape" && !$("#item-detail-panel").classList.contains("hidden")) closeItemDetails();
 });
 $("#run-benchmark").addEventListener("click", runBenchmark);
 $("#load-profile-compare").addEventListener("click", async () => {

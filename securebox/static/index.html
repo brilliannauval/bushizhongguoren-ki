@@ -64,7 +64,10 @@
     <!-- Authenticated app. The existing app.js owns all API, crypto-job, and data operations. -->
     <section id="app-view" class="app-view hidden" aria-label="SecureBox workspace">
       <header class="topbar">
-        <a class="wordmark" href="/" aria-label="SecureBox home"><span class="wordmark-icon" aria-hidden="true">S</span>SecureBox<span class="brand-period">.</span></a>
+        <div class="topbar-brand">
+          <button id="nav-trigger" class="nav-trigger" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="workspace-nav"><span class="nav-trigger-icon"></span></button>
+          <a class="wordmark" href="/" aria-label="SecureBox home"><span class="wordmark-icon" aria-hidden="true">S</span>SecureBox<span class="brand-period">.</span></a>
+        </div>
         <div class="topbar-right">
           <span class="workspace-indicator"><span aria-hidden="true"></span> Private workspace</span>
           <span id="welcome" class="welcome-user"></span>
@@ -72,12 +75,19 @@
         </div>
       </header>
 
+      <div id="nav-backdrop" class="nav-backdrop hidden"></div>
       <div class="dashboard-layout">
-        <aside class="sidebar" aria-label="Workspace tools">
-          <p class="sidebar-label">Workspace</p>
-          <a class="sidebar-link active" href="#files-section"><span class="nav-icon" aria-hidden="true">▤</span> My items</a>
-          <a class="sidebar-link" href="#profile-section"><span class="nav-icon" aria-hidden="true">◎</span> Private profile</a>
+        <aside id="workspace-nav" class="sidebar" aria-label="Workspace tools">
+          <p class="sidebar-label">Library</p>
+          <a class="sidebar-link" href="#explore-section" data-page="explore"><span class="nav-icon" aria-hidden="true">⌕</span> Discover</a>
+          <a class="sidebar-link" href="#shared-section" data-page="shared"><span class="nav-icon" aria-hidden="true">◫</span> Shared with me</a>
 
+          <div class="sidebar-divider"></div>
+          <p class="sidebar-label">Workspace</p>
+          <a class="sidebar-link active" href="#files-section" data-page="files"><span class="nav-icon" aria-hidden="true">▤</span> My encrypted files</a>
+          <a class="sidebar-link" href="#publications-section" data-page="publications"><span class="nav-icon" aria-hidden="true">▧</span> My publications</a>
+          <a class="sidebar-link" href="#requests-section" data-page="requests"><span class="nav-icon" aria-hidden="true">↔</span> Access requests</a>
+          <a class="sidebar-link" href="#profile-section" data-page="profile"><span class="nav-icon" aria-hidden="true">◎</span> Private profile</a>
           <div class="sidebar-divider"></div>
           <p class="sidebar-label">Add to SecureBox</p>
           <label class="upload-btn" for="file-upload"><span class="upload-plus" aria-hidden="true">+</span><span>New upload</span></label>
@@ -100,6 +110,17 @@
         </aside>
 
         <main class="dashboard-main">
+          <section id="explore-section" class="catalog-intro page-panel" data-page="explore">
+            <div><p class="eyebrow">Discover</p><h1>Explore shared research and data</h1><p>Find published titles and descriptions. Full files stay private until the publisher approves access and shares a key with you.</p></div>
+            <label class="catalog-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search titles, keywords or authors" aria-label="Search publications"></label>
+            <div class="catalog-tools"><div class="catalog-filters" role="group" aria-label="Filter by content type"><button class="filter-chip active" type="button">All content</button><button class="filter-chip" type="button">Documents</button><button class="filter-chip" type="button">Datasets</button><button class="filter-chip" type="button">Images</button><button class="filter-chip" type="button">Videos</button></div><span class="helper">Publications will appear here when discovery is connected.</span></div>
+            <div id="discover-list" class="publication-list"></div>
+            <div id="discover-empty" class="catalog-empty"><span class="empty-icon" aria-hidden="true">⌕</span><strong>No publications to show yet</strong><span>Publish an item from My encrypted files to make its description discoverable. The file itself stays private.</span></div>
+          </section>
+          <section id="shared-section" class="card placeholder-section page-panel" data-page="shared"><p class="eyebrow">Library</p><h2>Shared with me</h2><p>Content approved by its owner will appear here after you import the access key package they shared with you.</p><form id="import-package-form" class="import-package-form"><label for="access-package-input">Import access key package</label><textarea id="access-package-input" rows="3" placeholder="Paste the package shared with you"></textarea><button class="button secondary small" type="submit">Import package</button><span id="import-package-message" class="message" role="status" aria-live="polite"></span></form><div id="shared-list" class="publication-list"></div><p id="shared-empty" class="empty-state">Nothing shared with you yet.</p></section>
+          <section id="publications-section" class="card placeholder-section page-panel" data-page="publications"><p class="eyebrow">Workspace</p><h2>My publications</h2><p>These entries expose only the title and description you choose. The encrypted file remains private.</p><div id="my-publications-list" class="publication-list"></div><p id="my-publications-empty" class="empty-state">You haven't published anything yet.</p></section>
+          <section id="requests-section" class="card placeholder-section page-panel" data-page="requests"><p class="eyebrow">Workspace</p><h2>Access requests</h2><p>Approval creates a demo encrypted key package. Share that package outside SecureBox; approval alone does not unlock the file.</p><div id="requests-list" class="publication-list"></div><p id="requests-empty" class="empty-state">No access requests yet.</p></section>
+          <section class="page-panel" data-page="files">
           <section class="page-intro">
             <div>
               <p class="eyebrow">Your secure workspace</p>
@@ -109,23 +130,6 @@
             <div class="intro-chip"><span class="chip-dot" aria-hidden="true"></span> Server-side processing</div>
           </section>
           <p id="app-message" class="message app-message" role="alert" aria-live="polite"></p>
-
-          <section id="profile-section" class="card profile-card" aria-labelledby="profile-heading">
-            <div class="section-heading">
-              <div class="heading-title-wrap"><span class="section-number">01</span><div><p class="eyebrow">Protected snapshot</p><h2 id="profile-heading">Private profile</h2></div></div>
-              <button id="load-profile" class="button outline small" type="button"><span aria-hidden="true">↻</span> Load saved profile</button>
-            </div>
-            <p class="section-copy">Save only the fields needed for your demonstration. The backend encrypts and queues the profile snapshot just like an uploaded file.</p>
-            <form id="profile-form" class="profile-grid">
-              <div class="field full"><label for="profile-name">Display name <span class="required-mark">*</span></label><input id="profile-name" name="display_name" maxlength="100" placeholder="e.g. Alex Morgan" required></div>
-              <div class="field"><label for="profile-email">Email address</label><input id="profile-email" name="contact_email" type="email" maxlength="254" placeholder="alex@example.test"></div>
-              <div class="field"><label for="profile-phone">Phone number</label><input id="profile-phone" name="phone" maxlength="40" placeholder="Optional"></div>
-              <div class="field"><label for="profile-dob">Date of birth</label><input id="profile-dob" name="date_of_birth" type="date"></div>
-              <div class="field"><label for="profile-id">ID number</label><input id="profile-id" name="national_id" maxlength="64" placeholder="Optional demo value"></div>
-              <div class="field full"><label for="profile-address">Address</label><input id="profile-address" name="address" maxlength="200" placeholder="Optional demo address"></div>
-              <div class="field full profile-actions"><button class="button primary" type="submit">Save encrypted profile <span aria-hidden="true">→</span></button><span id="profile-message" class="message" role="status" aria-live="polite"></span></div>
-            </form>
-          </section>
 
           <section id="files-section" class="card file-list-card" aria-labelledby="files-heading">
             <div class="section-heading file-heading">
@@ -140,6 +144,20 @@
 
           <section class="privacy-footnote"><span class="footnote-icon" aria-hidden="true">i</span><div><strong>Demo privacy notice</strong><p>Use synthetic data only. Deleting an item schedules encrypted-object cleanup. This educational tool does not provide end-to-end encryption, and provider backups may persist until their configured expiry.</p></div><button id="delete-account" class="button danger-outline small" type="button">Delete account and data</button></section>
           <footer><a href="/static/privacy.html">Privacy and data handling ↗</a><span>SecureBox <span class="footer-separator">·</span> Educational cipher comparison</span></footer>
+          </section>
+          <section id="profile-section" class="card profile-card page-panel" data-page="profile" aria-labelledby="profile-heading">
+            <div class="section-heading"><div class="heading-title-wrap"><span class="section-number">01</span><div><p class="eyebrow">Protected snapshot</p><h2 id="profile-heading">Private profile</h2></div></div><button id="load-profile" class="button outline small" type="button"><span aria-hidden="true">↻</span> Load saved profile</button></div>
+            <p class="section-copy">Save only the fields needed for your demonstration. The backend encrypts and queues the profile snapshot just like an uploaded file.</p>
+            <form id="profile-form" class="profile-grid">
+              <div class="field full"><label for="profile-name">Display name <span class="required-mark">*</span></label><input id="profile-name" name="display_name" maxlength="100" placeholder="e.g. Alex Morgan" required></div>
+              <div class="field"><label for="profile-email">Email address</label><input id="profile-email" name="contact_email" type="email" maxlength="254" placeholder="alex@example.test"></div>
+              <div class="field"><label for="profile-phone">Phone number</label><input id="profile-phone" name="phone" maxlength="40" placeholder="Optional"></div>
+              <div class="field"><label for="profile-dob">Date of birth</label><input id="profile-dob" name="date_of_birth" type="date"></div>
+              <div class="field"><label for="profile-id">ID number</label><input id="profile-id" name="national_id" maxlength="64" placeholder="Optional demo value"></div>
+              <div class="field full"><label for="profile-address">Address</label><input id="profile-address" name="address" maxlength="200" placeholder="Optional demo address"></div>
+              <div class="field full profile-actions"><button class="button primary" type="submit">Save encrypted profile <span aria-hidden="true">→</span></button><span id="profile-message" class="message" role="status" aria-live="polite"></span></div>
+            </form>
+          </section>
         </main>
       </div>
 
@@ -153,6 +171,25 @@
           <div class="compare-actions"><button id="run-benchmark" class="button primary" type="button">Run 5-sample benchmark <span aria-hidden="true">→</span></button><button id="load-profile-compare" class="button outline hidden" type="button">Load latest profile into form</button><span id="benchmark-message" class="message" role="status" aria-live="polite"></span></div>
           <pre id="benchmark-output" class="benchmark-output hidden"></pre>
           <div class="modal-footer"><span>Results are generated by the SecureBox backend.</span><button class="button quiet small" type="button" id="close-compare-footer">Close report</button></div>
+        </div>
+      </section>
+      <section id="item-detail-panel" class="compare-panel hidden" role="dialog" aria-modal="true" aria-labelledby="item-detail-title">
+        <div class="modal-content detail-modal">
+          <div class="modal-topline"><p class="eyebrow">My encrypted files / Details</p><button id="close-item-detail" class="modal-close" type="button" aria-label="Close file details">×</button></div>
+          <h2 id="item-detail-title">File details</h2>
+          <p id="item-detail-meta" class="subtitle"></p>
+          <div class="detail-lock-note"><strong>Private file</strong><span>Only the title and description below become public. File contents and previews remain encrypted and hidden until access is approved and a key package is imported.</span></div>
+          <form id="publication-form" class="detail-form">
+            <label class="publish-switch"><input id="publish-enabled" type="checkbox"><span><strong>Publish to Discover</strong><small>Let other SecureBox users find this item by its metadata.</small></span></label>
+            <div id="publication-fields" class="publication-fields hidden">
+              <label for="publication-title">Title</label><input id="publication-title" maxlength="160" required placeholder="A clear title for your file">
+              <label for="publication-description">Description</label><textarea id="publication-description" maxlength="2000" rows="4" required placeholder="What does this file contain? What is it useful for?"></textarea>
+              <label for="publication-category">Content type</label><select id="publication-category"><option>Research paper</option><option>Document</option><option>Dataset</option><option>Image</option><option>Video</option></select>
+              <label for="publication-keywords">Keywords <span class="helper-inline">comma separated</span></label><input id="publication-keywords" maxlength="300" placeholder="e.g. remote sensing, classification">
+            </div>
+            <div class="detail-key-card"><span class="key-mark" aria-hidden="true">⌑</span><div><strong>Owner key</strong><p id="owner-key-fingerprint">Signing and encryption key details appear here when key management is connected.</p><small>Demo flow: no real cryptographic key is generated or shown in this browser.</small></div></div>
+            <div class="detail-actions"><span id="publication-message" class="message" role="status" aria-live="polite"></span><button class="button outline" id="close-item-detail-footer" type="button">Close</button><button class="button primary" type="submit">Save details</button></div>
+          </form>
         </div>
       </section>
     </section>
