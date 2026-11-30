@@ -10,7 +10,7 @@ SecureBox is an educational web application for saving a user's profile and file
 - Owner-scoped file upload, listing, ciphertext preview/download, and deletion.
 - Background jobs create AES, DES, and RC4 comparison variants and report benchmark results.
 - The browser UI is served by FastAPI; the API is versioned under `/api/v1`.
-- Local development uses PostgreSQL and a private Docker volume. Production configuration requires PostgreSQL and private S3-compatible object storage.
+- Docker Compose uses PostgreSQL and a private Docker volume. Running directly with Python uses SQLite and a local object directory by default.
 - Input checks validate the filename, extension, declared MIME type, file signature, and relevant document structure before processing.
 
 ### Data handled by the demo
@@ -25,7 +25,7 @@ The app stores account usernames and password verifiers, session/security metada
 | Browser UI | HTML, CSS, and JavaScript; no frontend build step |
 | Database and migrations | PostgreSQL 16 in local Compose, SQLAlchemy, Alembic |
 | Local gateway | NGINX in Docker Compose; it proxies requests to FastAPI |
-| File storage | Private local object directory for development, private S3-compatible bucket for deployment |
+| File storage | Private local object directory or Docker volume |
 | Cryptography | x86-64 assembly routines with PyCryptodome as a labeled fallback; PyCryptodome also provides AES-GCM envelopes |
 | File validation | Pillow for images, pypdf for PDFs, bounded ZIP/XML checks for DOCX/XLSX, and `ffprobe` for MP4 |
 | Tests | pytest and FastAPI/httpx test clients |
@@ -35,15 +35,13 @@ The Docker image compiles the native shared library from the assembly source. Th
 ## How the application is arranged
 
 ```text
-Browser
-  ├── local: NGINX gateway ── FastAPI
-  └── hosted: provider HTTPS ingress ── FastAPI
-                                    ├── PostgreSQL: accounts, metadata, jobs
-                                    ├── private object store: encrypted objects
-                                    └── background worker ── isolated crypto subprocess
+Browser -- FastAPI (direct Python) or NGINX then FastAPI (Docker Compose)
+FastAPI -- SQLite or PostgreSQL
+        -- private object directory
+        -- background worker and isolated crypto subprocess
 ```
 
-In the local Compose setup, NGINX is the only published container. FastAPI serves the UI and API behind it. In the Render template, FastAPI is served directly behind Render's HTTPS ingress. The worker runs with the FastAPI service and uses database-backed job records. The cryptography routines run in a separate child process so a native fault can be contained and the operation retried with the labeled Python backend.
+In the local Compose setup, NGINX is the only published container. FastAPI serves the UI and API behind it. The worker runs with the FastAPI service and uses database-backed job records. The cryptography routines run in a separate child process so a native fault can be contained and the operation retried with the labeled Python backend.
 
 ### Project structure
 
@@ -62,7 +60,7 @@ securebox/
   main.py              FastAPI application composition and static UI mounting
   models.py            Database models
   security.py          Password/session and rate-limit helpers
-  storage.py           Private local or S3-compatible object storage
+  storage.py           Private local object storage
   validation.py        Upload validation
 migrations/            Alembic migration environment and schema revisions
 nginx/                 Local reverse-proxy configuration
@@ -70,7 +68,6 @@ scripts/               Local startup and container entrypoint scripts
 tests/                 API, validation, crypto, readiness, and security tests
 Dockerfile             Multi-stage image build; compiles assembly in the build stage
 compose.yaml           Local PostgreSQL, FastAPI, and NGINX services
-render.yaml            Render Docker web-service template
 requirements.txt       Pinned Python dependencies
 alembic.ini            Alembic configuration
 pytest.ini             pytest configuration
@@ -182,30 +179,24 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000). In development, missing `KE
 
 ## Configuration reference
 
-Docker Compose supplies the development settings. For manual development or a hosted deployment, the app reads these environment variables:
+Docker Compose supplies the development settings. For local development, the app reads these environment variables:
 
 | Variable | Purpose and requirement |
 |---|---|
-| `APP_ENV` | Use `development` locally and `production` for deployment. |
-| `DATABASE_URL` | Defaults to local SQLite in development. Production requires PostgreSQL; TLS is required by the application. |
-| `OBJECT_DIR` | Local private object directory; defaults to `./var/objects`. Production must use a private S3-compatible bucket instead of local disk. |
+| `APP_ENV` | Use `development` locally. Both launchers set it. |
+| `DATABASE_URL` | Defaults to local SQLite. Docker Compose supplies the local PostgreSQL URL. |
+| `OBJECT_DIR` | Local private object directory; defaults to `./var/objects`. |
 | `KEK_V1` | Persistent base64url encoding of exactly 32 random bytes. Required outside development. Back it up separately from database/object backups; losing or rotating it without migration makes stored data unreadable. |
 | `RATE_LIMIT_PEPPER_V1` | Persistent base64url encoding of exactly 32 random bytes. Required outside development. |
-| `REGISTRATION_MODE` | `open`, `invite`, or `closed`; defaults to `open` in development and `invite` otherwise. Public deployment rejects open registration. |
-| `INVITATION_CODE` | Required when production registration is `invite`. |
-| `PUBLIC_ORIGIN` | Required outside development and must be the public HTTPS origin, such as `https://example.com`. |
-| `S3_ENDPOINT_URL` / `R2_ENDPOINT` | S3-compatible endpoint. `R2_ENDPOINT` is supported as an alias. |
-| `S3_BUCKET` / `R2_BUCKET` | Private bucket name. Bucket and access credentials must be configured together in production. |
-| `S3_ACCESS_KEY_ID` / `R2_ACCESS_KEY_ID` | Restricted server-side bucket credential; `R2_*` names are supported aliases. |
-| `S3_SECRET_ACCESS_KEY` / `R2_SECRET_ACCESS_KEY` | Secret part of the restricted bucket credential; `R2_*` names are supported aliases. |
-| `S3_REGION` | S3 region; defaults to `auto`, suitable for providers such as R2. |
+| `REGISTRATION_MODE` | `open`, `invite`, or `closed`; defaults to `open` for local development. |
+| `INVITATION_CODE` | Invitation code for `invite` registration. |
 | `MAX_UPLOAD_BYTES` | Global upload cap; defaults to 20 MiB. Per-format limits in this README still apply. |
 | `USER_STORAGE_LIMIT_BYTES` | Per-user storage limit; defaults to 100 MiB. |
 | `ITEM_TTL_DAYS` | Item retention period; defaults to 30 days. |
 | `BACKUP_RETENTION_DAYS` | Retention value shown in the privacy information; defaults to 30 days. The app does not create or schedule backups. |
-| `CONTROLLER_NAME`, `PRIVACY_CONTACT` | Required outside development so the privacy page identifies the data controller and contact. |
+| `CONTROLLER_NAME`, `PRIVACY_CONTACT` | Name and contact displayed on the privacy page. |
 
-Never commit populated environment files, credentials, wrapping keys, or database/object data. Set production values through the hosting provider's secret/environment settings.
+Never commit populated environment files, credentials, wrapping keys, or database/object data.
 
 ## API and testing
 

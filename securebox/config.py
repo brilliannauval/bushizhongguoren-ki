@@ -60,11 +60,6 @@ class Settings:
     max_upload_bytes: int
     user_storage_limit_bytes: int
     item_ttl_days: int
-    s3_endpoint_url: str | None
-    s3_bucket: str | None
-    s3_access_key_id: str | None
-    s3_secret_access_key: str | None
-    s3_region: str | None
     controller_name: str
     privacy_contact: str
     backup_retention_days: int
@@ -96,23 +91,14 @@ def get_settings() -> Settings:
         max_upload_bytes=int(os.getenv("MAX_UPLOAD_BYTES", str(20 * 1024 * 1024))),
         user_storage_limit_bytes=int(os.getenv("USER_STORAGE_LIMIT_BYTES", str(100 * 1024 * 1024))),
         item_ttl_days=int(os.getenv("ITEM_TTL_DAYS", "30")),
-        s3_endpoint_url=os.getenv("S3_ENDPOINT_URL") or os.getenv("R2_ENDPOINT"),
-        s3_bucket=os.getenv("S3_BUCKET") or os.getenv("R2_BUCKET"),
-        s3_access_key_id=os.getenv("S3_ACCESS_KEY_ID") or os.getenv("R2_ACCESS_KEY_ID"),
-        s3_secret_access_key=os.getenv("S3_SECRET_ACCESS_KEY") or os.getenv("R2_SECRET_ACCESS_KEY"),
-        s3_region=os.getenv("S3_REGION", "auto"),
         controller_name=os.getenv("CONTROLLER_NAME", "SecureBox assignment team" if development else ""),
         privacy_contact=os.getenv("PRIVACY_CONTACT", "Set a contact address before accepting demo users" if development else ""),
         backup_retention_days=int(os.getenv("BACKUP_RETENTION_DAYS", "30")),
     )
     if not development and database_url.startswith("sqlite:"):
         raise RuntimeError("SQLite is development-only; configure PostgreSQL for deployment")
-    if not development and not settings.s3_bucket:
-        raise RuntimeError("Configure a private S3-compatible bucket for deployment")
     if not development and registration_mode == "invite" and not settings.invitation_code:
         raise RuntimeError("Configure an invitation code when registration is invite-only")
     if not development and (not settings.controller_name or not settings.privacy_contact):
         raise RuntimeError("Configure the data controller name and privacy contact before deployment")
-    if bool(settings.s3_bucket) != bool(settings.s3_access_key_id and settings.s3_secret_access_key):
-        raise RuntimeError("S3 bucket and credentials must be configured together")
     return settings
