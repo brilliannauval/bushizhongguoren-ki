@@ -10,7 +10,11 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 if [ ! -f .env ]; then
-  python - <<'PY'
+  python_cmd=python
+  if ! command -v "$python_cmd" >/dev/null 2>&1; then
+    python_cmd=python3
+  fi
+  "$python_cmd" - <<'PY'
 import base64
 import secrets
 from pathlib import Path

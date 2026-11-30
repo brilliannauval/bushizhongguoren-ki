@@ -110,6 +110,7 @@ MP4 validation requires `ffprobe`; the current checks also limit video duration 
 
 - Docker Engine or Docker Desktop with Docker Compose v2.
 - A shell that can run the repository scripts. On Windows, use WSL2 or another Unix-compatible shell.
+- Python 3 in that shell to generate the initial `.env`.
 - An x86-64 Docker build environment: the current Dockerfile compiles x86-64 assembly and is not an ARM-native image build.
 
 From the project root, start the full stack:
@@ -132,9 +133,26 @@ docker compose down
 
 The local stack stores PostgreSQL and objects in Docker volumes. Keep those volumes and `.env` private. If Docker reports an overlapping subnet, set `SECUREBOX_DOCKER_SUBNET`, `SECUREBOX_GATEWAY_IP`, `SECUREBOX_APP_IP`, and `SECUREBOX_DB_IP` in `.env` to an unused private subnet and addresses within it.
 
-## Run directly with Python (optional)
+## Run directly on Windows with PowerShell
 
-This route is useful for code changes. For the complete local feature set, use Python 3.12+, Linux x86-64, GNU Make/GCC, and FFmpeg (which provides `ffprobe`). Windows users can use WSL2. On unsupported CPU/OS combinations, the application can use the PyCryptodome fallback; the assembly build itself targets Linux x86-64.
+Use Python 3.12 (64-bit). From the project root, create a virtual environment and install the dependencies once:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Start the app from PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe .\scripts\dev-up.py
+```
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000) and press `Ctrl+C` in PowerShell to stop the server. The launcher runs Alembic migrations and saves development keys in `var/windows.env`. Keep that file alongside the SQLite database in `var/securebox.db` and the objects in `var/objects` to preserve access across restarts.
+
+## Run directly with Python on Linux or WSL2
+
+For the complete local feature set, use Python 3.12+, Linux x86-64, GNU Make/GCC, and FFmpeg (which provides `ffprobe`). The assembly build targets Linux x86-64. On unsupported CPU/OS combinations, the application can use the PyCryptodome fallback.
 
 On Ubuntu/WSL, install system tools, create a virtual environment, install Python packages, and build the native library:
 

@@ -31,7 +31,8 @@ class PrivateObjectStore:
             )
         else:
             settings.object_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.chmod(settings.object_dir, 0o700)
+            if os.name == "posix":
+                os.chmod(settings.object_dir, 0o700)
 
     def check_health(self) -> None:
         """Perform a bounded storage probe for the background readiness cache."""
@@ -54,13 +55,13 @@ class PrivateObjectStore:
         target = self.settings.object_dir / key
         fd, temporary = tempfile.mkstemp(prefix=".tmp-", dir=self.settings.object_dir)
         try:
-            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as stream:
+                if os.name == "posix":
+                    os.fchmod(stream.fileno(), 0o600)
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, target)
-            os.chmod(target, 0o600)
         finally:
             try:
                 os.unlink(temporary)
