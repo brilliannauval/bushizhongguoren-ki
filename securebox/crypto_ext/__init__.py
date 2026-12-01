@@ -64,8 +64,16 @@ from .sharing import (
     serialize_sbkey_package,
     unwrap_and_verify_sbkey,
 )
+from .fixtures import (
+    A2FixtureBundle,
+    A3FixtureBundle,
+    build_a2_fixtures,
+    build_a3_fixtures,
+)
 
 __all__ = [
+    "A2FixtureBundle",
+    "A3FixtureBundle",
     "CmsVerificationResult",
     "ContentAuthenticationError",
     "CryptoExtError",
@@ -96,6 +104,8 @@ __all__ = [
     "SignerReport",
     "UnsupportedPdfError",
     "UserKeyContext",
+    "build_a2_fixtures",
+    "build_a3_fixtures",
     "build_detached_cms",
     "build_sbkey_package",
     "build_self_signed_certificate",
