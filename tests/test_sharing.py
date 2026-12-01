@@ -14,9 +14,9 @@ from securebox.api.routes.sharing import ACCESS_REQUESTS_PER_MINUTE
 from securebox.database import SessionLocal
 from securebox.domain.errors import DomainError
 from securebox.jobs.maintenance import cleanup_tombstones, expire_old_items
-from securebox.models import AccessGrant, AccessRequest, Item, Publication, User, UserKey, now_utc
+from securebox.models import AccessGrant, AccessRequest, Item, ObjectCleanup, Publication, User, UserKey, now_utc
 from securebox.services import sharing
-from securebox.vault import SealedShare, VaultKey
+from securebox.vault import SealedShare, VaultKey, encode_bytes
 
 from .conftest import new_account, png_bytes
 from .test_api import _wait_for_job
@@ -101,6 +101,9 @@ def test_catalog_keeps_drafts_and_original_file_private(client, publisher, reade
     detail = f"{CATALOG}/{draft['id']}"
     assert client.get(detail).raise_for_status().json()["item_id"] == item_id
     assert client.get(MY_PUBLICATIONS).raise_for_status().json()["items"] == [draft]
+    assert client.get(MY_PUBLICATIONS, params={"item_id": item_id}).raise_for_status().json()["items"] == [draft]
+    assert client.get(MY_PUBLICATIONS, params={"item_id": str(uuid4())}).raise_for_status().json()["items"] == []
+    assert other.get(MY_PUBLICATIONS, params={"item_id": item_id}).raise_for_status().json()["items"] == []
     assert other.get(MY_PUBLICATIONS).raise_for_status().json()["items"] == []
     assert other.get(CATALOG).raise_for_status().json()["items"] == []
     assert other.get(detail).status_code == 404
@@ -440,7 +443,7 @@ def test_register_key_through_vault_and_reuse_active_key(client, fake_vault):
     assert client.get("/api/v1/me/keys").raise_for_status().json() == [key]
 
 
-@pytest.mark.parametrize("finish", ["revoke", "unpublish", "expire"])
+@pytest.mark.parametrize("finish", ["revoke", "unpublish", "expire", "revoke_key"])
 def test_grant_opens_only_after_recipient_import(client, publisher, reader, publication, grant_request, fake_vault, finish):
     _, owner_headers, item_id = publisher
     other, _, reader_headers = reader
@@ -461,6 +464,11 @@ def test_grant_opens_only_after_recipient_import(client, publisher, reader, publ
     assert client.post("/api/v1/grants/import-key", headers=owner_headers, json=package).status_code == 404
     bad_package = {**package, "publication_version": package["publication_version"] + 1}
     assert other.post("/api/v1/grants/import-key", headers=reader_headers, json=bad_package).status_code == 422
+    wrong_ciphertext = {**package, "encrypted_key": encode_bytes(bytes(256))}
+    invalid = other.post("/api/v1/grants/import-key", headers=reader_headers, json=wrong_ciphertext)
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "invalid_package"
+    assert other.get(f"{path}/content").json()["error"]["code"] == "grant_locked"
 
     shared = other.post("/api/v1/grants/import-key", headers=reader_headers, json=package).raise_for_status().json()
     assert shared["status"] == "active"
@@ -473,6 +481,12 @@ def test_grant_opens_only_after_recipient_import(client, publisher, reader, publ
         client.post(f"{path}/revoke", headers=owner_headers).raise_for_status()
     elif finish == "unpublish":
         client.delete(f"{CATALOG}/{publication['id']}", headers=owner_headers).raise_for_status()
+    elif finish == "revoke_key":
+        response = other.post(
+            f"/api/v1/me/keys/{package['recipient_key_id']}/revoke", headers=reader_headers,
+            json={"password": ACCOUNT_PASSWORD},
+        )
+        assert response.status_code == 204, response.text
     else:
         with SessionLocal.begin() as db:
             db.get(AccessGrant, grant_id).expires_at = now_utc() - timedelta(seconds=1)
@@ -486,6 +500,70 @@ def test_grant_opens_only_after_recipient_import(client, publisher, reader, publ
         assert not grant.object_key
     with pytest.raises(FileNotFoundError):
         client.app.state.store.get(grant_id)
+
+
+def test_approval_checks_publisher_password_and_idempotency_scope(
+    client, publisher, reader, publication, grant_request, fake_vault,
+):
+    _, owner_headers, _ = publisher
+    other, _, reader_headers = reader
+    request_id, retry_key = grant_request["id"], str(uuid4())
+    assert _approve(other, reader_headers, request_id, retry_key).status_code == 404
+    bad_password = client.post(
+        f"/api/v1/requests/{request_id}/approve",
+        headers={**owner_headers, "Idempotency-Key": retry_key},
+        json={"password": "incorrect fixture password"},
+    )
+    assert bad_password.status_code == 403
+    assert bad_password.json()["error"]["code"] == "reauthentication_failed"
+    assert not fake_vault.prepared
+
+    _approve(client, owner_headers, request_id, retry_key).raise_for_status()
+    different_key = _approve(client, owner_headers, request_id, str(uuid4()))
+    assert different_key.status_code == 409
+    assert different_key.json()["error"]["code"] == "idempotency_conflict"
+
+    with closing(TestClient(client.app)) as another:
+        username, _, headers = new_account(another)
+        _add_key(username)
+        second = another.post(
+            f"{CATALOG}/{publication['id']}/requests", headers=headers, json=PURPOSE,
+        ).raise_for_status().json()
+    reused_key = _approve(client, owner_headers, second["id"], retry_key)
+    assert reused_key.status_code == 409
+    assert reused_key.json()["error"]["code"] == "idempotency_conflict"
+    assert len(fake_vault.prepared) == 1
+    with SessionLocal() as db:
+        assert db.get(AccessRequest, second["id"]).status == "pending"
+        assert db.scalar(select(AccessGrant).where(AccessGrant.request_id == second["id"])) is None
+
+
+def test_import_cannot_activate_a_grant_revoked_during_vault_validation(
+    client, publisher, reader, grant_request, fake_vault, monkeypatch,
+):
+    _, owner_headers, _ = publisher
+    other, _, reader_headers = reader
+    grant_id = _approve(
+        client, owner_headers, grant_request["id"], str(uuid4()),
+    ).raise_for_status().json()["grant_id"]
+    path = f"/api/v1/grants/{grant_id}"
+    package = client.get(f"{path}/export-key").raise_for_status().json()
+    validate = fake_vault.validate_package
+
+    def validate_then_revoke(*args):
+        assert validate(*args)
+        client.post(f"{path}/revoke", headers=owner_headers).raise_for_status()
+        return True
+
+    monkeypatch.setattr(fake_vault, "validate_package", validate_then_revoke)
+    response = other.post("/api/v1/grants/import-key", headers=reader_headers, json=package)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "grant_inactive"
+    assert other.get("/api/v1/me/shared").raise_for_status().json()["items"] == []
+    with SessionLocal() as db:
+        grant = db.get(AccessGrant, grant_id)
+        assert grant.status == "revoked"
+        assert grant.activated_at is None
 
 
 def test_concurrent_approval_reserves_only_one_grant(client, publisher, grant_request, fake_vault, monkeypatch):
@@ -517,15 +595,44 @@ def test_concurrent_approval_reserves_only_one_grant(client, publisher, grant_re
     assert len(fake_vault.prepared) == 1
 
 
-def test_vault_failure_leaves_request_retryable(client, publisher, grant_request, fake_vault, monkeypatch):
+@pytest.mark.parametrize("failure", ["vault", "storage"])
+def test_failed_approval_leaves_request_retryable(client, publisher, grant_request, fake_vault, monkeypatch, failure):
     _, headers, _ = publisher
+    store = client.app.state.store
+    put = store.put
+    interrupted_writes = []
 
     def offline(*args):
         raise DomainError("vault_unavailable")
 
+    def interrupted_write(key, data):
+        put(key, data)
+        interrupted_writes.append(key)
+        raise OSError("Simulated interrupted object write")
+
     request_id, retry_key = grant_request["id"], str(uuid4())
     with monkeypatch.context() as patch:
-        patch.setattr(fake_vault, "prepare_share", offline)
-        assert _approve(client, headers, request_id, retry_key).status_code == 503
-    assert client.get(INCOMING).json()["items"][0]["status"] == "pending"
-    assert _approve(client, headers, request_id, retry_key).raise_for_status().json()["status"] == "awaiting_key"
+        if failure == "vault":
+            patch.setattr(fake_vault, "prepare_share", offline)
+        else:
+            patch.setattr(store, "put", interrupted_write)
+        response = _approve(client, headers, request_id, retry_key)
+        assert response.status_code == 503
+        expected = "vault_unavailable" if failure == "vault" else "service_unavailable"
+        assert response.json()["error"]["code"] == expected
+
+    if failure == "storage":
+        assert len(interrupted_writes) == 1
+    assert client.get(INCOMING).raise_for_status().json()["items"][0]["status"] == "pending"
+    with SessionLocal() as db:
+        assert db.scalar(select(AccessGrant).where(AccessGrant.request_id == request_id)) is None
+        if interrupted_writes:
+            assert db.get(ObjectCleanup, interrupted_writes[0]) is not None
+    retried = _approve(client, headers, request_id, retry_key).raise_for_status().json()
+    assert retried["status"] == "awaiting_key"
+    if interrupted_writes:
+        assert retried["grant_id"] != interrupted_writes[0]
+        cleanup_tombstones(store)
+        with pytest.raises(FileNotFoundError):
+            store.get(interrupted_writes[0])
+        assert store.get(retried["grant_id"])

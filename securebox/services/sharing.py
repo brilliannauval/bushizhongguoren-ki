@@ -54,10 +54,13 @@ def _publication_query():
     )
 
 
-def list_publications(db, limit, cursor, *, owner_id=None, search=None, category=None):
+def list_publications(db, limit, cursor, *, owner_id=None, item_id=None, search=None, category=None):
     query = _publication_query()
     if owner_id is not None:
-        return _page(db, query.where(Publication.owner_id == owner_id), Publication, Publication.updated_at, limit, cursor)
+        query = query.where(Publication.owner_id == owner_id)
+        if item_id is not None:
+            query = query.where(Publication.item_id == item_id)
+        return _page(db, query, Publication, Publication.updated_at, limit, cursor)
 
     query = query.where(Publication.status == "published")
     if category:

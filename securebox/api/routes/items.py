@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Literal
@@ -17,7 +18,7 @@ from starlette.datastructures import UploadFile
 from ...config import Settings, get_settings
 from ...crypto import CryptoError
 from ...database import get_db
-from ...envelope import open_payload, unpack_inner_material, variant_aad
+from ...envelope import EnvelopeError, open_payload, unpack_inner_material, variant_aad
 from ...jobs import ALGORITHMS
 from ...jobs.common import enqueue_object_cleanup
 from ...models import BenchmarkRun, CipherVariant, Item, User, UserWorkSlot
@@ -28,6 +29,7 @@ from ..errors import ApiError, ERROR_MESSAGES, _deny
 from ...services.items import _item_json, _metadata, _owned_item, _queue_item, _variant_plaintext
 
 router = APIRouter(prefix="/api/v1")
+logger = logging.getLogger(__name__)
 
 @router.get("/items")
 def list_items(cursor: str | None = Query(default=None, max_length=96), limit: int = Query(default=20, ge=1, le=50), principal: Principal = Depends(_principal), db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
@@ -46,7 +48,23 @@ def list_items(cursor: str | None = Query(default=None, max_length=96), limit: i
     more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = f"{rows[-1].created_at.isoformat()}~{rows[-1].id}" if more and rows else None
-    return {"items": [_item_json(item, settings) for item in rows], "next_cursor": next_cursor}
+    items = []
+    for item in rows:
+        try:
+            items.append(_item_json(item, settings))
+        except EnvelopeError:
+            logger.error("item_metadata_unavailable item_id=%s owner_id=%s", item.id, principal.user_id)
+            items.append({
+                "id": item.id,
+                "kind": item.kind,
+                "name": "Encrypted item metadata unavailable",
+                "content_type": "application/octet-stream",
+                "size_bytes": item.original_size,
+                "status": "metadata_unavailable",
+                "error_message": "SecureBox could not authenticate this item's metadata. The file contents remain encrypted.",
+                "created_at": item.created_at.isoformat(),
+            })
+    return {"items": items, "next_cursor": next_cursor}
 
 
 @router.get("/items/{item_id}")

@@ -73,8 +73,12 @@ def list_publications(
 
 
 @router.get("/me/publications")
-def my_publications(db: Database, actor: CurrentUser, limit: Limit = 20, cursor: Cursor = None) -> Page[PublicationDetails]:
-    rows, next_cursor = sharing.list_publications(db, limit, cursor, owner_id=actor.user_id)
+def my_publications(
+    db: Database, actor: CurrentUser, limit: Limit = 20, cursor: Cursor = None, item_id: UUID | None = None,
+) -> Page[PublicationDetails]:
+    rows, next_cursor = sharing.list_publications(
+        db, limit, cursor, owner_id=actor.user_id, item_id=str(item_id) if item_id else None,
+    )
     return Page(items=[_details(*row) for row in rows], next_cursor=next_cursor)
 
 

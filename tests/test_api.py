@@ -336,7 +336,10 @@ def test_items_cursor_returns_every_page_without_overlap(client):
                 "kind": "profile",
                 "sha256": "0" * 64,
             }
-            envelope = seal_metadata(metadata, settings.kek_v1, metadata_aad(owner_id, item_id))
+            envelope = (
+                b"unreadable-metadata" if index == 54
+                else seal_metadata(metadata, settings.kek_v1, metadata_aad(owner_id, item_id))
+            )
             items.append(Item(
                 id=item_id,
                 owner_id=owner_id,
@@ -353,6 +356,11 @@ def test_items_cursor_returns_every_page_without_overlap(client):
     assert first.status_code == 200, first.text
     page_one = first.json()
     assert len(page_one["items"]) == 50
+    unreadable, healthy = page_one["items"][:2]
+    assert unreadable["status"] == "metadata_unavailable"
+    assert unreadable["name"] == "Encrypted item metadata unavailable"
+    assert unreadable["size_bytes"] == 16
+    assert healthy["name"] == "synthetic-page-53.json"
     assert page_one["next_cursor"]
     second = client.get(f"/api/v1/items?limit=50&cursor={page_one['next_cursor']}", headers=headers)
     assert second.status_code == 200, second.text
