@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     JSON,
@@ -177,18 +178,60 @@ class Publication(Base):
     )
 
 
+class UserKey(Base):
+    __tablename__ = "user_keys"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    purpose: Mapped[str] = mapped_column(String(16))
+    algorithm: Mapped[str] = mapped_column(String(32))
+    key_size: Mapped[int] = mapped_column(Integer)
+    public_key_pem: Mapped[str] = mapped_column(Text)
+    certificate_der: Mapped[bytes | None] = mapped_column(LargeBinary)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    vault_key_ref: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint("id", "owner_id", name="uq_user_keys_id_owner"),
+        UniqueConstraint("purpose", "fingerprint", name="uq_user_keys_purpose_fingerprint"),
+        CheckConstraint("purpose IN ('encryption', 'signing')", name="ck_user_keys_purpose"),
+        CheckConstraint("status IN ('active', 'retired', 'revoked')", name="ck_user_keys_status"),
+        CheckConstraint("key_size > 0", name="ck_user_keys_size"),
+        CheckConstraint("purpose != 'signing' OR certificate_der IS NOT NULL", name="ck_user_keys_signing_certificate"),
+        Index("ix_user_keys_owner", "owner_id"),
+        Index(
+            "uq_user_keys_active", "owner_id", "purpose", unique=True,
+            postgresql_where=text("status = 'active'"), sqlite_where=text("status = 'active'"),
+        ),
+    )
+
+
 class AccessRequest(Base):
     __tablename__ = "access_requests"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     publication_id: Mapped[str] = mapped_column(ForeignKey("publications.id", ondelete="CASCADE"), index=True)
     publication_version: Mapped[int] = mapped_column(Integer)
     requester_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    recipient_key_id: Mapped[str | None] = mapped_column(String(36))
     purpose: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(16), default="pending")
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["recipient_key_id", "requester_id"], ["user_keys.id", "user_keys.owner_id"],
+            name="fk_access_requests_recipient_key",
+        ),
+        UniqueConstraint("id", "recipient_key_id", "publication_version", name="uq_access_requests_grant_target"),
+        CheckConstraint(
+            "recipient_key_id IS NOT NULL OR status IN ('closed', 'rejected')",
+            name="ck_access_requests_open_has_key",
+        ),
+        Index("ix_access_requests_recipient_key", "recipient_key_id"),
         Index("ix_access_requests_requester", "requester_id", "requested_at", "id"),
         Index(
             "uq_access_requests_open", "publication_id", "publication_version", "requester_id",
@@ -196,4 +239,40 @@ class AccessRequest(Base):
             postgresql_where=text("status IN ('pending', 'approved')"),
             sqlite_where=text("status IN ('pending', 'approved')"),
         ),
+    )
+
+
+class AccessGrant(Base):
+    __tablename__ = "access_grants"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    request_id: Mapped[str] = mapped_column(String(36))
+    recipient_key_id: Mapped[str] = mapped_column(String(36))
+    publication_version: Mapped[int] = mapped_column(Integer)
+    approval_key: Mapped[str | None] = mapped_column(String(36))
+    status: Mapped[str] = mapped_column(String(16), default="awaiting_key")
+    object_key: Mapped[str | None] = mapped_column(String(80))
+    content_size_bytes: Mapped[int] = mapped_column(BigInteger)
+    vault_sharing_key_ref: Mapped[str | None] = mapped_column(String(255))
+    package_encrypted_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["request_id", "recipient_key_id", "publication_version"],
+            ["access_requests.id", "access_requests.recipient_key_id", "access_requests.publication_version"],
+            name="fk_access_grants_request_target", ondelete="CASCADE",
+        ),
+        UniqueConstraint("request_id", name="uq_access_grants_request"),
+        UniqueConstraint("object_key", name="uq_access_grants_object_key"),
+        CheckConstraint("status IN ('preparing', 'awaiting_key', 'active', 'revoked', 'expired')", name="ck_access_grants_status"),
+        CheckConstraint("content_size_bytes >= 0", name="ck_access_grants_size"),
+        CheckConstraint(
+            "status IN ('preparing', 'revoked', 'expired') OR "
+            "(object_key IS NOT NULL AND vault_sharing_key_ref IS NOT NULL AND package_encrypted_key IS NOT NULL)",
+            name="ck_access_grants_live_payload",
+        ),
+        Index("ix_access_grants_expiry", "status", "expires_at", "id"),
+        Index("ix_access_grants_recipient_key", "recipient_key_id", "status"),
     )

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from base64 import b64decode
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -72,11 +73,61 @@ class AccessRequestSummary(BaseModel):
     title: str
     counterpart_username: str
     purpose: str
-    status: Literal["pending", "rejected", "closed"]
+    status: Literal["pending", "rejected", "closed", "awaiting_key", "active", "revoked", "expired"]
     requested_at: UTCDateTime
     responded_at: UTCDateTime | None
+    grant_id: UUID | None = None
+    expires_at: UTCDateTime | None = None
 
 
 class Page[T](BaseModel):
     items: list[T]
     next_cursor: str | None
+
+
+class PasswordConfirmation(StrictModel):
+    password: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=128)]
+
+
+class KeyCreate(PasswordConfirmation):
+    purpose: Literal["encryption"] = "encryption"
+
+
+class KeySummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    purpose: Literal["encryption"]
+    algorithm: str
+    key_size: int
+    fingerprint: str
+    public_key_pem: str
+    status: Literal["active", "retired", "revoked", "expired"]
+    expires_at: UTCDateTime
+    created_at: UTCDateTime
+
+
+class KeyPackage(StrictModel):
+    version: Literal[1]
+    grant_id: UUID
+    publication_id: UUID
+    publication_version: int = Field(gt=0, le=2147483647, strict=True)
+    recipient_key_id: UUID
+    algorithm: Literal["RSA-OAEP-SHA256"]
+    encrypted_key: str = Field(min_length=344, max_length=344)
+
+    @model_validator(mode="after")
+    def validate_ciphertext(self):
+        if len(b64decode(self.encrypted_key, validate=True)) != 256:
+            raise ValueError("Invalid key package")
+        return self
+
+
+class SharedFile(BaseModel):
+    id: UUID
+    publication_id: UUID
+    title: str
+    content_type: str
+    signed: Literal[False] = False
+    status: Literal["active"] = "active"
+    expires_at: UTCDateTime

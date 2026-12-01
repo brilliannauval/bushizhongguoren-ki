@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 import hmac
+from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Query, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings, get_settings
 from ..database import get_db
+from ..models import User
 from ..security import (
     SESSION_COOKIE,
     Principal,
     authenticate_session,
     check_rate_limit,
     verify_csrf,
+    verify_password,
 )
+from ..vault import VaultClient
 from .errors import _deny
 
 def _rate(db: Session, settings: Settings, subject: str, action: str, limit: int, seconds: int):
@@ -49,5 +54,35 @@ def _principal(
     if not principal:
         _deny(401, "unauthenticated")
     _rate(db, settings, "user:" + principal.user_id, "api", 60, 60)
-    db.commit()  # persists last-used and session activity timestamps
+    db.commit()
     return principal
+
+
+Database = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[Principal, Depends(_principal)]
+AppSettings = Annotated[Settings, Depends(get_settings)]
+Limit = Annotated[int, Query(ge=1, le=50)]
+Cursor = Annotated[str | None, Query(max_length=96)]
+
+
+def _mutation_user(
+    request: Request, db: Database, actor: CurrentUser, settings: AppSettings,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> Principal:
+    _csrf(request, db, settings, actor, csrf_token)
+    return actor
+
+
+def get_vault(settings: AppSettings) -> VaultClient:
+    return VaultClient(settings.vault_url, settings.vault_token)
+
+
+MutationUser = Annotated[Principal, Depends(_mutation_user)]
+Vault = Annotated[VaultClient, Depends(get_vault)]
+
+
+def confirm_password(db: Session, settings: Settings, actor: Principal, password: str) -> None:
+    _rate(db, settings, "user:" + actor.user_id, "sharing-confirm-password", 8, 60)
+    password_hash = db.scalar(select(User.password_hash).where(User.id == actor.user_id, User.deleted_at.is_(None)))
+    if not password_hash or not verify_password(password_hash, password):
+        _deny(403, "reauthentication_failed")

@@ -8,10 +8,11 @@ from sqlalchemy import delete, func, or_, select
 from ..config import Settings
 from ..database import SessionLocal
 from ..models import (
-    AccessRequest, BenchmarkRun, Item, Job, ObjectCleanup, Publication,
-    RateCounter, SessionRecord, User, UserWorkSlot, now_utc,
+    AccessGrant, AccessRequest, BenchmarkRun, Item, Job, ObjectCleanup, Publication,
+    RateCounter, SessionRecord, User, UserKey, UserWorkSlot, now_utc,
 )
 from ..storage import PrivateObjectStore
+from ..services.grant_lifecycle import clean_inactive_grants
 from .common import _release_slot, enqueue_object_cleanup
 
 logger = logging.getLogger(__name__)
@@ -51,8 +52,21 @@ def cleanup_pending_objects(store: PrivateObjectStore, batch_size: int = 100) ->
         return int(db.scalar(select(func.count()).select_from(ObjectCleanup)) or 0)
 
 
+def _delete_sharing_requests(db, scope, owner_id: str) -> bool:
+    request_ids = select(AccessRequest.id).where(scope)
+    keys = db.scalars(
+        delete(AccessGrant).where(AccessGrant.request_id.in_(request_ids)).returning(AccessGrant.object_key)
+    ).all()
+    enqueue_object_cleanup(db, keys, owner_id)
+    db.execute(delete(AccessRequest).where(scope))
+    return any(keys)
+
+
 def cleanup_tombstones(store: PrivateObjectStore) -> int:
     with SessionLocal() as db:
+        if db.get_bind().dialect.name == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        clean_inactive_grants(db)
         items = db.scalars(select(Item).where(Item.status == "deleted")).all()
         for item in items:
             keys = [variant.object_key for variant in item.variants]
@@ -62,6 +76,7 @@ def cleanup_tombstones(store: PrivateObjectStore) -> int:
         db.commit()
 
     pending = cleanup_pending_objects(store)
+    grants_queued = False
     with SessionLocal() as db:
         items = db.scalars(select(Item).where(Item.status == "deleted")).all()
         for item in items:
@@ -73,18 +88,18 @@ def cleanup_tombstones(store: PrivateObjectStore) -> int:
             for run in runs:
                 _release_slot(db, run.owner_id, run.id)
                 db.delete(run)
-            publication_id = db.scalar(
-                delete(Publication).where(Publication.item_id == item.id).returning(Publication.id)
-            )
+            publication_id = db.scalar(select(Publication.id).where(Publication.item_id == item.id).with_for_update())
             if publication_id:
-                db.execute(delete(AccessRequest).where(AccessRequest.publication_id == publication_id))
+                grants_queued |= _delete_sharing_requests(db, AccessRequest.publication_id == publication_id, item.owner_id)
+                db.execute(delete(Publication).where(Publication.id == publication_id))
             db.delete(item)
         db.commit()
-    cleanup_deleted_accounts()
-    return pending
+    grants_queued |= cleanup_deleted_accounts()
+    return cleanup_pending_objects(store) if grants_queued else pending
 
 
-def cleanup_deleted_accounts() -> None:
+def cleanup_deleted_accounts() -> bool:
+    grants_queued = False
     with SessionLocal() as db:
         candidates = db.scalars(select(User).where(User.deleted_at.is_not(None))).all()
         for user in candidates:
@@ -92,9 +107,11 @@ def cleanup_deleted_accounts() -> None:
             has_cleanup = db.scalar(select(ObjectCleanup.object_key).where(ObjectCleanup.owner_id == user.id).limit(1))
             has_work = db.scalar(select(UserWorkSlot.owner_id).where(UserWorkSlot.owner_id == user.id).limit(1))
             if not has_items and not has_cleanup and not has_work:
-                db.execute(delete(AccessRequest).where(AccessRequest.requester_id == user.id))
+                grants_queued |= _delete_sharing_requests(db, AccessRequest.requester_id == user.id, user.id)
+                db.execute(delete(UserKey).where(UserKey.owner_id == user.id))
                 db.delete(user)
         db.commit()
+    return grants_queued
 
 
 def cleanup_ephemeral_records() -> None:

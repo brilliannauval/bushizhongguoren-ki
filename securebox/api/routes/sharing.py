@@ -1,20 +1,18 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Header, Query, Request, Response
 
-from ...config import Settings, get_settings
-from ...database import get_db
-from ...models import AccessRequest, Publication
-from ...security import Principal
-from ...services import sharing
-from ..dependencies import _csrf, _principal, _rate
+from ...models import AccessGrant, AccessRequest, Publication, now_utc
+from ...services import grants, sharing
+from ...services.grant_lifecycle import as_utc
+from ..dependencies import AppSettings, CurrentUser, Cursor, Database, Limit, MutationUser, Vault, _rate, confirm_password
 from ..sharing_schemas import (
     AccessRequestCreate,
     AccessRequestSummary,
     Category,
     Page,
+    PasswordConfirmation,
     PublicationCreate,
     PublicationDetails,
     PublicationSummary,
@@ -22,26 +20,7 @@ from ..sharing_schemas import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["sharing"])
-Database = Annotated[Session, Depends(get_db)]
-CurrentUser = Annotated[Principal, Depends(_principal)]
-AppSettings = Annotated[Settings, Depends(get_settings)]
-Limit = Annotated[int, Query(ge=1, le=50)]
-Cursor = Annotated[str | None, Query(max_length=96)]
 ACCESS_REQUESTS_PER_MINUTE = 8
-
-
-def _mutation_user(
-    request: Request,
-    db: Database,
-    actor: CurrentUser,
-    settings: AppSettings,
-    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
-) -> Principal:
-    _csrf(request, db, settings, actor, csrf_token)
-    return actor
-
-
-MutationUser = Annotated[Principal, Depends(_mutation_user)]
 
 
 def _summary(publication: Publication, publisher: str) -> PublicationSummary:
@@ -63,14 +42,24 @@ def _details(publication: Publication, publisher: str) -> PublicationDetails:
 
 def _request_summary(
     access: AccessRequest, title: str, counterpart: str, publication_status: str, version: int,
+    grant: AccessGrant | None = None,
 ) -> AccessRequestSummary:
     status = access.status
+    if grant and grant.status != "preparing":
+        status = grant.status
+        if status in ("awaiting_key", "active") and as_utc(grant.expires_at) <= now_utc():
+            status = "expired"
+        elif status in ("awaiting_key", "active") and (publication_status != "published" or version != grant.publication_version):
+            status = "revoked"
+    else:
+        grant = None
     if status == "pending" and (publication_status != "published" or access.publication_version != version):
         status = "closed"
     return AccessRequestSummary(
         id=access.id, publication_id=access.publication_id, publication_version=access.publication_version,
         title=title, counterpart_username=counterpart, purpose=access.purpose,
         status=status, requested_at=access.requested_at, responded_at=access.responded_at,
+        grant_id=grant.id if grant else None, expires_at=grant.expires_at if grant else None,
     )
 
 
@@ -141,3 +130,17 @@ def outgoing(db: Database, actor: CurrentUser, limit: Limit = 20, cursor: Cursor
 @router.post("/requests/{request_id}/reject")
 def reject_request(request_id: UUID, db: Database, actor: MutationUser) -> AccessRequestSummary:
     return _request_summary(*sharing.reject_request(db, str(request_id), actor.user_id))
+
+
+@router.post("/requests/{request_id}/approve")
+def approve_request(
+    request_id: UUID, body: PasswordConfirmation, request: Request,
+    db: Database, actor: MutationUser, settings: AppSettings, vault: Vault,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> AccessRequestSummary:
+    confirm_password(db, settings, actor, body.password)
+    row = grants.approve(
+        db, settings, request.app.state.store, request.app.state.crypto, vault,
+        str(request_id), actor.user_id, str(idempotency_key),
+    )
+    return _request_summary(*row)

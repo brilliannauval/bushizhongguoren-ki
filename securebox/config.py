@@ -63,6 +63,8 @@ class Settings:
     controller_name: str
     privacy_contact: str
     backup_retention_days: int
+    vault_url: str | None = None
+    vault_token: str | None = None
 
 
 @lru_cache(maxsize=1)
@@ -94,6 +96,8 @@ def get_settings() -> Settings:
         controller_name=os.getenv("CONTROLLER_NAME", "SecureBox assignment team" if development else ""),
         privacy_contact=os.getenv("PRIVACY_CONTACT", "Set a contact address before accepting demo users" if development else ""),
         backup_retention_days=int(os.getenv("BACKUP_RETENTION_DAYS", "30")),
+        vault_url=os.getenv("VAULT_BASE_URL"),
+        vault_token=os.getenv("VAULT_SERVICE_TOKEN"),
     )
     if not development and database_url.startswith("sqlite:"):
         raise RuntimeError("SQLite is development-only; configure PostgreSQL for deployment")
