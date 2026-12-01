@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .cms import CmsVerificationResult, build_detached_cms, verify_detached_cms
 from .contexts import (
     GrantContext,
     PdfVerificationReport,
@@ -13,6 +14,14 @@ from .contexts import (
     grant_package_label,
     signed_artifact_aad,
     user_key_aad,
+)
+from .pdf_sig import (
+    MAX_SOURCE_PDF_BYTES,
+    MAX_VERIFY_PDF_BYTES,
+    PdfSignResult,
+    SignerLookup,
+    sign_pdf,
+    verify_pdf,
 )
 from .errors import (
     ContentAuthenticationError,
@@ -57,6 +66,7 @@ from .sharing import (
 )
 
 __all__ = [
+    "CmsVerificationResult",
     "ContentAuthenticationError",
     "CryptoExtError",
     "ENCRYPTION_ALGORITHM",
@@ -69,7 +79,10 @@ __all__ = [
     "KeyGenerationError",
     "KeyWrapError",
     "MAX_SBKEY_PACKAGE_BYTES",
+    "MAX_SOURCE_PDF_BYTES",
+    "MAX_VERIFY_PDF_BYTES",
     "MalformedPdfError",
+    "PdfSignResult",
     "PdfSigningError",
     "PdfSizeLimitError",
     "PdfVerificationReport",
@@ -79,9 +92,11 @@ __all__ = [
     "SBKEY_VERSION",
     "SIGNING_ALGORITHM",
     "SignedArtifactContext",
+    "SignerLookup",
     "SignerReport",
     "UnsupportedPdfError",
     "UserKeyContext",
+    "build_detached_cms",
     "build_sbkey_package",
     "build_self_signed_certificate",
     "extract_x509_info",
@@ -99,7 +114,10 @@ __all__ = [
     "seal_private_key",
     "seal_signed_artifact",
     "serialize_sbkey_package",
+    "sign_pdf",
     "signed_artifact_aad",
     "unwrap_and_verify_sbkey",
     "user_key_aad",
+    "verify_detached_cms",
+    "verify_pdf",
 ]
