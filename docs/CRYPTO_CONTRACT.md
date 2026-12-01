@@ -8,7 +8,7 @@
 
 ## 1. Adapter Boundary & Public Import Surface
 
-`securebox.crypto_ext` has **no dependencies** on `sqlalchemy`, `fastapi`, `starlette`, `securebox.models`, `securebox.database`, or `securebox.api` (enforced via AST test in `tests/test_crypto_ext.py`). Backend callers pass bytes + immutable context dataclasses (`UserKeyContext`, `GrantContext`, `SignedArtifactContext`) and receive typed dataclasses or `CryptoExtError` subclasses.
+`securebox.crypto_ext` (`errors.py`, `contexts.py`, `keys.py`, `sharing.py`, `asn1.py`, `rsa_sig.py`, `cms.py`, `pdf_sig.py`, `fixtures.py`) has **no dependencies** on `sqlalchemy`, `fastapi`, `starlette`, `securebox.models`, `securebox.database`, or `securebox.api`, and uses **no external signature or PDF-signing libraries** (`Crypto.Signature`, `Cryptodome.Signature`, `cryptography`, `pyhanko`, `endesive`, `asn1crypto`, `oscrypto`, `OpenSSL`, `ssl`) — both boundaries are enforced via AST tests in `tests/test_crypto_ext.py`. Backend callers pass bytes + immutable context dataclasses (`UserKeyContext`, `GrantContext`, `SignedArtifactContext`) and receive typed dataclasses or `CryptoExtError` subclasses.
 
 ```python
 from securebox.crypto_ext import (
@@ -49,7 +49,10 @@ from securebox.crypto_ext import (
     open_grant_key_at_rest,
     seal_signed_artifact,
     open_signed_artifact,
-    # Embedded PDF Signing & Verification
+    # Own RFC 8017 RSASSA-PKCS1-v1_5 Primitives & Embedded PDF Signing / Verification
+    emsa_pkcs1_v1_5_encode_sha256,
+    rsassa_pkcs1_v1_5_sign_sha256,
+    rsassa_pkcs1_v1_5_verify_sha256,
     PdfSignResult,
     sign_pdf,
     verify_pdf,
@@ -83,7 +86,7 @@ All exceptions inherit from `CryptoExtError` with a stable `.code` attribute and
 | `MalformedPdfError` | `"invalid_file"` | `422 Unprocessable Entity` | Empty bytes, missing `%PDF-` header, missing/invalid `startxref`/`%%EOF`, corrupted PDF structure |
 | `PdfSizeLimitError` | `"file_too_large"` | `413 Payload Too Large` | Input PDF exceeds `10 MiB` (`sign_pdf`) or `11 MiB` (`verify_pdf` / post-sign size) |
 | `UnsupportedPdfError` | `"unsupported_pdf"` | `415 Unsupported Media Type` | `sign_pdf` called on password-encrypted PDF |
-| `PdfSigningError` | `"pdf_signing_failed"` | `422 Unprocessable Entity` / `500` | PDF already contains a signature, `/Reason` > 200 chars, key/certificate mismatch, CMS slot overflow, or mandatory post-sign self-verification failure |
+| `PdfSigningError` | `"pdf_signing_failed"` | `422 Unprocessable Entity` / `500` | PDF already contains a signature, non-string `/Reason` (valid strings are ASCII-sanitized and truncated to 200 chars), key/certificate mismatch, CMS slot overflow, or mandatory post-sign self-verification failure |
 | `ContentAuthenticationError` | `"content_authentication_failed"` | `500 Internal Server Error` | Grant AES-256-GCM tag failure, malformed envelope layout, or wrong `GrantContext` AAD |
 | `KeyWrapError` | `"key_wrap_failed"` | `500` / `503` (missing `KEY_KEK_V1`) | Wrapping/unwrapping private keys or grant keys under `KEY_KEK_V1` fails |
 | `KeyGenerationError` | `"key_generation_failed"` | `500 Internal Server Error` | Invalid key purpose (`"encryption"` \| `"signing"`), validity, or keypair generation error |
@@ -145,8 +148,9 @@ Identifier fields inside contexts (`owner_id`, `requester_id`, `grant_id`, `publ
 
 ## 5. PDF Signing & Verification Contract (Assignment 3)
 
+- **Own RFC 8017 signing/verification core (`rsa_sig.py`):** Asymmetric signature generation and verification for both self-signed X.509 certificates and CMS `SignerInfo` are implemented in-house from modular RSA primitives (`pow`, multiplicative base blinding + CRT `RSASP1` with Bellcore fault verification `pow(s, e, n) == m`, DER `DigestInfo` for SHA-256, and constant-time full-block `hmac.compare_digest` `RSAVP1` defeating Bleichenbacher's `e=3` partial-padding forgery), without calling `Crypto.Signature` or third-party signing libraries.
 - **Signing profile:** Single incremental PDF revision appending `/FT /Sig` AcroForm field + `/Type /Sig` value dictionary with `/Filter /Adobe.PPKLite`, `/SubFilter /adbe.pkcs7.detached`, finalized `[0 len0 off1 len1]` `/ByteRange`, reserved `/Contents` hex slot (`RESERVED_CMS_BYTES = 8192` bytes / `16384` hex digits), and RFC 5652 detached CMS `SignedData` (`SHA-256` digest OID `2.16.840.1.101.3.4.2.1` + `RSASSA-PKCS1-v1_5`).
-- **Containers supported:** Classic `xref` tables and PDF 1.5 `/Type /XRef` streams.
+- **Containers supported:** Classic `xref` tables and PDF 1.5 `/Type /XRef` streams, preserving original `/Root`, `/Info`, and `/ID` trailer entries in the appended update.
 - **Mandatory self-check:** `sign_pdf` calls `verify_pdf` on the assembled signed bytes and verifies `status == "valid"`, `digest_match is True`, `cryptographic_signature_valid is True`, `covers_entire_document is True`, and matching signer fingerprint before returning `PdfSignResult`.
 
 ### `lookup_signer` Backend Callback Contract
@@ -230,43 +234,51 @@ To export a temporary specimen bundle for manual Adobe Acrobat Reader inspection
 - CPU: `Intel(R) Core(TM) Ultra 9 185H`
 - OS: `Linux-7.3.0-4-cachyos-x86_64-with-glibc2.44`
 - OpenSSL: `OpenSSL 3.6.5 29 Sep 2026 (Library: OpenSSL 3.6.5 29 Sep 2026)`
+- Poppler third-party PDF verifier: `pdfsig version 26.10.0`
 - Command run: `.venv/bin/python scripts/benchmark_crypto_a2_a3.py --samples 5` (`1` warmup + `5` measured samples via `time.perf_counter_ns()`)
 
 ### Latency Measurements (milliseconds)
 
 | Operation | Min (ms) | Median (ms) | P95 (ms) | Max (ms) | TRD Target (ms) | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `keygen_encryption_rsa2048` | 241.377 | 555.295 | 2682.711 | 2682.711 | 5000 | PASS |
-| `keygen_signing_rsa2048` | 408.861 | 970.880 | 3550.384 | 3550.384 | 5000 | PASS |
-| `a2_grant_seal_10KiB` | 2.288 | 2.349 | 2.475 | 2.475 | - | - |
-| `a2_sbkey_unwrap_10KiB` | 81.251 | 91.784 | 98.204 | 98.204 | - | - |
-| `a2_grant_open_10KiB` | 0.246 | 0.268 | 0.315 | 0.315 | - | - |
-| `a2_grant_seal_1MiB` | 7.413 | 7.541 | 8.024 | 8.024 | - | - |
-| `a2_sbkey_unwrap_1MiB` | 76.416 | 86.343 | 90.723 | 90.723 | - | - |
-| `a2_grant_open_1MiB` | 3.263 | 3.515 | 3.865 | 3.865 | - | - |
-| `a2_grant_seal_5MiB` | 20.233 | 22.617 | 37.225 | 37.225 | - | - |
-| `a2_sbkey_unwrap_5MiB` | 78.065 | 84.330 | 94.747 | 94.747 | - | - |
-| `a2_grant_open_5MiB` | 14.266 | 14.872 | 15.165 | 15.165 | - | - |
-| `a3_pdf_sign_small` | 99.597 | 105.805 | 109.309 | 109.309 | 5000 | PASS |
-| `a3_pdf_verify_small` | 10.672 | 22.843 | 32.203 | 32.203 | 3000 | PASS |
-| `a3_pdf_sign_1MiB` | 94.959 | 107.894 | 126.810 | 126.810 | 5000 | PASS |
-| `a3_pdf_verify_1MiB` | 15.472 | 22.104 | 24.730 | 24.730 | 3000 | PASS |
-| `a3_pdf_sign_5MiB` | 113.365 | 133.067 | 140.701 | 140.701 | 5000 | PASS |
-| `a3_pdf_verify_5MiB` | 30.243 | 37.117 | 39.189 | 39.189 | 3000 | PASS |
+| `keygen_encryption_rsa2048` | 238.407 | 1322.837 | 1986.611 | 1986.611 | 5000 | PASS |
+| `keygen_signing_rsa2048` | 273.010 | 849.081 | 1825.012 | 1825.012 | 5000 | PASS |
+| `a2_grant_seal_10KiB` | 1.315 | 1.341 | 1.633 | 1.633 | - | - |
+| `a2_sbkey_unwrap_10KiB` | 105.932 | 132.384 | 162.911 | 162.911 | - | - |
+| `a2_grant_open_10KiB` | 0.336 | 0.382 | 0.927 | 0.927 | - | - |
+| `a2_grant_seal_1MiB` | 9.428 | 11.408 | 13.942 | 13.942 | - | - |
+| `a2_sbkey_unwrap_1MiB` | 95.853 | 113.493 | 119.302 | 119.302 | - | - |
+| `a2_grant_open_1MiB` | 3.533 | 4.156 | 5.901 | 5.901 | - | - |
+| `a2_grant_seal_5MiB` | 19.259 | 23.107 | 23.948 | 23.948 | - | - |
+| `a2_sbkey_unwrap_5MiB` | 88.413 | 120.579 | 136.750 | 136.750 | - | - |
+| `a2_grant_open_5MiB` | 13.252 | 15.866 | 26.754 | 26.754 | - | - |
+| `a3_pdf_sign_small` | 60.594 | 121.018 | 158.563 | 158.563 | 5000 | PASS |
+| `a3_pdf_verify_small` | 21.060 | 23.004 | 37.639 | 37.639 | 3000 | PASS |
+| `a3_pdf_sign_1MiB` | 152.459 | 189.677 | 209.814 | 209.814 | 5000 | PASS |
+| `a3_pdf_verify_1MiB` | 29.134 | 33.517 | 40.579 | 40.579 | 3000 | PASS |
+| `a3_pdf_sign_5MiB` | 99.026 | 209.996 | 249.777 | 249.777 | 5000 | PASS |
+| `a3_pdf_verify_5MiB` | 12.123 | 14.444 | 16.026 | 16.026 | 3000 | PASS |
 
 ### Digest Preservation Across A3 Signing -> Storage -> A2 Sharing
 
 - `original_pdf_sha256` (`695 B`): `d8c6e2d4853d50c9a118405f9e1be1a41658ba133312a7f7f61108e19d1e40d5`
-- `signed_pdf_sha256` (`17828 B`): `fcf538f16ba7275a142a2573d65a4a3138a19579153003d46558278a918ae168`
+- `signed_pdf_sha256` (`17828 B`): `71a14347935f540531e2c8f3f1ff805c47fde22ca6298e4602c170e9095651eb`
 - `byte_range_digest_sha256`: `4600ec07eb222e1d917e3ed637a012c2747c977b935a5b596e66efc81d710ab1`
-- `shared_received_signed_pdf_sha256` (`17828 B`): `fcf538f16ba7275a142a2573d65a4a3138a19579153003d46558278a918ae168`
+- `shared_received_signed_pdf_sha256` (`17828 B`): `71a14347935f540531e2c8f3f1ff805c47fde22ca6298e4602c170e9095651eb`
 - **Byte-for-byte preservation confirmed:** `exact_signed_bytes_preserved = True`, recipient verification `status = "valid"`.
 
-### Independent OpenSSL Cross-Check Results
+### Independent OpenSSL & Third-Party PDF Reader (`Poppler pdfsig`) Cross-Check Results
 
 - `openssl x509 -inform DER ... -text -fingerprint -sha256`: exit `0`, `CA:FALSE` present, fingerprint matches Python `extract_x509_info()`.
 - `openssl cms -verify -binary -inform DER ... -noverify`: exit `0` on covered bytes of signed PDF (`-binary` is required so OpenSSL does not normalize PDF `\n` line endings to `\r\n`), and exit `4` on covered bytes with 1 mutated word (`ORIGINAL` -> `MODIFIED`).
-- **Adobe Acrobat Reader GUI check (`A3-B1`):** Not yet run on a Windows/macOS desktop binary from this Linux CLI environment; use `--export-acrobat-dir` above when capturing GUI screenshots for the report/demo.
+- `Poppler pdfsig 26.10.0` (third-party C++/NSS PDF signature reader, tested in `tests/test_pdf_signing.py` and `scripts/benchmark_crypto_a2_a3.py`):
+  - Intact classic & XRef-stream signed PDFs (`pdfsig -nocert`): exit `0`, `Signature Type: adbe.pkcs7.detached`, `Signing Hash Algorithm: SHA-256`, `Total document signed`, `Signature Validation: Signature is Valid.`
+  - Intact signed PDF (`pdfsig` with certificate trust check): `Signature Validation: Signature is Valid.`, `Certificate Validation: Certificate issuer is unknown.`
+  - Tampered body (`pdfsig -nocert`): exit `1`, `Signature Validation: Digest Mismatch.`
+  - Appended trailing bytes outside `/ByteRange` (`pdfsig -nocert`): `Not total document signed`
+  - Corrupted RSA signature (`pdfsig -nocert`): exit `1`, `Signature Validation: Signature is Invalid.`
+  - Unsigned PDF (`pdfsig -nocert`): exit `2`, `does not contain any signatures`
+- **Adobe Acrobat Reader GUI check (`A3-B1`):** Optional GUI check not yet run on a desktop Acrobat binary from this Linux workstation; use `--export-acrobat-dir` above if GUI screenshots are desired for the report/demo.
 
 ---
 

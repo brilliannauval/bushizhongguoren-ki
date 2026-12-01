@@ -21,6 +21,7 @@ from securebox.crypto_ext import (
     PdfSizeLimitError,
     SignedArtifactContext,
     UnsupportedPdfError,
+    build_a3_fixtures,
     generate_user_keypair,
     open_grant_content,
     open_signed_artifact,
@@ -165,6 +166,35 @@ def test_classic_and_xref_stream_pdf_signing_and_openssl_verification(tmp_path):
                 timeout=10,
             )
             assert res.returncode == 0, res.stderr
+
+        # Independent Poppler pdfsig third-party PDF reader verification
+        pdfsig = shutil.which("pdfsig")
+        if pdfsig:
+            signed_pdf_path = tmp_path / f"signed_{expected_xref_stream}.pdf"
+            signed_pdf_path.write_bytes(signed.signed_pdf_bytes)
+            ps_nocert = subprocess.run(
+                [pdfsig, "-nocert", str(signed_pdf_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            assert ps_nocert.returncode == 0, ps_nocert.stdout + ps_nocert.stderr
+            assert "Signature Type: adbe.pkcs7.detached" in ps_nocert.stdout
+            assert "Signing Hash Algorithm: SHA-256" in ps_nocert.stdout
+            assert "Total document signed" in ps_nocert.stdout
+            assert "Signature Validation: Signature is Valid." in ps_nocert.stdout
+
+            if not expected_xref_stream:
+                ps_full = subprocess.run(
+                    [pdfsig, str(signed_pdf_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                assert "Signature Validation: Signature is Valid." in ps_full.stdout
+                assert "Certificate issuer is unknown." in ps_full.stdout
 
 
 def test_signer_identity_and_key_status_are_separate_from_validity():
@@ -333,3 +363,101 @@ def test_pdf_verification_negative_and_unsupported_controls():
         sign_pdf(signed, signer.private_key_der, signer.certificate_der)
     with pytest.raises(PdfSigningError):
         sign_pdf(original, signer.private_key_der, other_signer.certificate_der)
+
+
+def test_trailer_id_preserved_during_incremental_signing():
+    from pypdf.generic import ArrayObject, ByteStringObject
+
+    signer = generate_user_keypair("signing", owner_label="id_test")
+
+    # Classic PDF with explicit /ID array in trailer
+    classic_with_id = _make_classic_pdf()
+    classic_with_id = classic_with_id.replace(
+        b"/Root 1 0 R",
+        b"/Root 1 0 R\n/ID [<0123456789ABCDEF0123456789ABCDEF> <FEDCBA9876543210FEDCBA9876543210>]",
+        1,
+    )
+    if b"/ID [" not in classic_with_id:
+        # Fallback if Writer formatted trailer differently
+        writer = PdfWriter()
+        writer.add_blank_page(200, 200)
+        writer._ID = ArrayObject(
+            [
+                ByteStringObject(bytes.fromhex("0123456789ABCDEF0123456789ABCDEF")),
+                ByteStringObject(bytes.fromhex("FEDCBA9876543210FEDCBA9876543210")),
+            ]
+        )
+        buf = io.BytesIO()
+        writer.write(buf)
+        classic_with_id = buf.getvalue()
+
+    orig_reader = PdfReader(io.BytesIO(classic_with_id))
+    orig_id = list(orig_reader.trailer["/ID"])
+    signed = sign_pdf(classic_with_id, signer.private_key_der, signer.certificate_der)
+    signed_reader = PdfReader(io.BytesIO(signed.signed_pdf_bytes))
+    assert list(signed_reader.trailer["/ID"]) == orig_id
+    assert verify_pdf(signed.signed_pdf_bytes).status == "valid"
+
+    # XRef-stream PDF with explicit /ID array
+    objects = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>"),
+    ]
+    buf = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+    offsets: list[tuple[int, int]] = []
+    for obj_num, body in objects:
+        offsets.append((obj_num, len(buf)))
+        buf.extend(f"{obj_num} 0 obj\n".encode("ascii"))
+        buf.extend(body)
+        buf.extend(b"\nendobj\n")
+    xref_obj_num = 4
+    xref_offset = len(buf)
+    offsets.append((xref_obj_num, xref_offset))
+    stream_data = bytearray(struct.pack(">BQH", 0, 0, 65535))
+    for _num, off in offsets:
+        stream_data.extend(struct.pack(">BQH", 1, off, 0))
+    buf.extend(
+        (
+            f"{xref_obj_num} 0 obj\n"
+            f"<< /Type /XRef /Size 5 /Root 1 0 R /ID [<1111222233334444> <5555666677778888>] "
+            f"/W [1 8 2] /Length {len(stream_data)} >>\nstream\n"
+        ).encode("ascii")
+    )
+    buf.extend(stream_data)
+    buf.extend(b"\nendstream\nendobj\n")
+    buf.extend(f"startxref\n{xref_offset}\n%%EOF\n".encode("ascii"))
+    xref_with_id = bytes(buf)
+    xref_orig_id = list(PdfReader(io.BytesIO(xref_with_id)).trailer["/ID"])
+    xref_signed = sign_pdf(xref_with_id, signer.private_key_der, signer.certificate_der)
+    assert list(PdfReader(io.BytesIO(xref_signed.signed_pdf_bytes)).trailer["/ID"]) == xref_orig_id
+    assert verify_pdf(xref_signed.signed_pdf_bytes).status == "valid"
+
+
+def test_pdfsig_third_party_detects_tamper_append_invalid_and_unsigned(tmp_path):
+    pdfsig = shutil.which("pdfsig")
+    if pdfsig is None:
+        pytest.skip("pdfsig not installed")
+
+    a3 = build_a3_fixtures()
+    cases = (
+        ("valid", 0, ("Signature is Valid.", "Total document signed")),
+        ("modified_body", 1, ("Digest Mismatch.",)),
+        ("modified_appended", 0, ("Not total document signed",)),
+        ("invalid_signature", 1, ("Signature is Invalid.",)),
+        ("unsigned", 2, ("does not contain any signatures",)),
+    )
+    for name, expected_rc, expected_phrases in cases:
+        pdf_file = tmp_path / f"{name}.pdf"
+        pdf_file.write_bytes(a3.specimens[name])
+        proc = subprocess.run(
+            [pdfsig, "-nocert", str(pdf_file)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        assert proc.returncode == expected_rc, f"{name}: {proc.stdout}\n{proc.stderr}"
+        combined = proc.stdout + proc.stderr
+        for phrase in expected_phrases:
+            assert phrase in combined, f"{name}: missing {phrase!r} in {combined!r}"

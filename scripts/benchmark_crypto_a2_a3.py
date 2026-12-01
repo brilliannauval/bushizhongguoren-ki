@@ -179,6 +179,74 @@ def _run_openssl_checks(signed_pdf_bytes: bytes, modified_pdf_bytes: bytes, cert
     }
 
 
+def _run_pdfsig_checks(
+    signed_pdf_bytes: bytes,
+    modified_pdf_bytes: bytes,
+    unsigned_pdf_bytes: bytes,
+) -> dict[str, object]:
+    pdfsig_bin = shutil.which("pdfsig")
+    if pdfsig_bin is None:
+        return {"available": False, "status": "skipped"}
+
+    ver_proc = subprocess.run([pdfsig_bin, "-v"], capture_output=True, text=True, check=False, timeout=10)
+    ver_lines = [line.strip() for line in (ver_proc.stdout + "\n" + ver_proc.stderr).splitlines() if line.strip()]
+    version_str = ver_lines[0] if ver_lines else "pdfsig"
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        intact_path = tmp / "intact.pdf"
+        modified_path = tmp / "modified.pdf"
+        unsigned_path = tmp / "unsigned.pdf"
+        intact_path.write_bytes(signed_pdf_bytes)
+        modified_path.write_bytes(modified_pdf_bytes)
+        unsigned_path.write_bytes(unsigned_pdf_bytes)
+
+        ps_intact_nocert = subprocess.run(
+            [pdfsig_bin, "-nocert", str(intact_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        ps_intact_full = subprocess.run(
+            [pdfsig_bin, str(intact_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        ps_mod = subprocess.run(
+            [pdfsig_bin, "-nocert", str(modified_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        ps_unsigned = subprocess.run(
+            [pdfsig_bin, "-nocert", str(unsigned_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+
+    return {
+        "available": True,
+        "pdfsig_version": version_str,
+        "intact_nocert_exit_code": ps_intact_nocert.returncode,
+        "intact_signature_valid": "Signature is Valid." in ps_intact_nocert.stdout,
+        "intact_total_document": "Total document signed" in ps_intact_nocert.stdout,
+        "intact_cert_issuer_unknown": (
+            "Signature is Valid." in ps_intact_full.stdout
+            and "Certificate issuer is unknown." in ps_intact_full.stdout
+        ),
+        "modified_nocert_exit_code": ps_mod.returncode,
+        "modified_digest_mismatch": "Digest Mismatch." in ps_mod.stdout,
+        "unsigned_nocert_exit_code": ps_unsigned.returncode,
+        "unsigned_no_signatures": "does not contain any signatures" in (ps_unsigned.stdout + ps_unsigned.stderr),
+    }
+
+
 def _export_acrobat_specimens(
     out_dir: Path,
     *,
@@ -336,6 +404,11 @@ def run_benchmark(samples: int, export_acrobat_dir: Path | None = None) -> dict[
         sig_kp.certificate_der,
         sig_kp.fingerprint,
     )
+    pdfsig_checks = _run_pdfsig_checks(
+        signed_small.signed_pdf_bytes,
+        bytes(modified_small),
+        small_pdf,
+    )
 
     exported_files: dict[str, str] | None = None
     if export_acrobat_dir is not None:
@@ -363,6 +436,7 @@ def run_benchmark(samples: int, export_acrobat_dir: Path | None = None) -> dict[
         "all_trd_latency_targets_met": all_targets_met,
         "digest_preservation": digest_preservation,
         "openssl_checks": openssl_checks,
+        "pdfsig_checks": pdfsig_checks,
         "acrobat_export": exported_files,
     }
 
@@ -411,6 +485,22 @@ def _print_human_report(report: dict[str, object]) -> None:
     else:
         print("OpenSSL Cross-Check: skipped (openssl binary not found)")
 
+    pc = report["pdfsig_checks"]
+    assert isinstance(pc, dict)
+    print()
+    if pc.get("available"):
+        print(f"Poppler pdfsig Third-Party Check ({pc['pdfsig_version']}):")
+        print(
+            f"  intact_exit={pc['intact_nocert_exit_code']}, valid={pc['intact_signature_valid']}, "
+            f"total_doc={pc['intact_total_document']}, cert_issuer_unknown={pc['intact_cert_issuer_unknown']}"
+        )
+        print(
+            f"  modified_exit={pc['modified_nocert_exit_code']}, digest_mismatch={pc['modified_digest_mismatch']}, "
+            f"unsigned_exit={pc['unsigned_nocert_exit_code']}, no_sig={pc['unsigned_no_signatures']}"
+        )
+    else:
+        print("Poppler pdfsig Third-Party Check: skipped (pdfsig binary not found)")
+
     if report.get("acrobat_export"):
         print()
         print("Exported Acrobat Specimen Bundle:")
@@ -436,6 +526,7 @@ def main(argv: list[str] | None = None) -> int:
 
     dp = report["digest_preservation"]
     oc = report["openssl_checks"]
+    pc = report["pdfsig_checks"]
     ok = bool(dp["exact_signed_bytes_preserved"]) and dp["shared_verification_status"] == "valid"
     if oc.get("available"):
         ok = ok and (
@@ -444,6 +535,17 @@ def main(argv: list[str] | None = None) -> int:
             and oc["x509_fingerprint_matches"] is True
             and oc["cms_intact_exit_code"] == 0
             and oc["cms_tampered_exit_code"] != 0
+        )
+    if pc.get("available"):
+        ok = ok and (
+            pc["intact_nocert_exit_code"] == 0
+            and pc["intact_signature_valid"] is True
+            and pc["intact_total_document"] is True
+            and pc["intact_cert_issuer_unknown"] is True
+            and pc["modified_nocert_exit_code"] != 0
+            and pc["modified_digest_mismatch"] is True
+            and pc["unsigned_nocert_exit_code"] != 0
+            and pc["unsigned_no_signatures"] is True
         )
     return 0 if ok else 1
 

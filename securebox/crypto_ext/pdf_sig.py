@@ -207,6 +207,7 @@ def _build_classic_xref_and_trailer(
     prev_xref: int,
     root_ref: IndirectObject,
     info_ref: IndirectObject | None,
+    doc_id: ArrayObject | None,
     xref_offset: int,
 ) -> bytes:
     out = bytearray(b"xref\n")
@@ -221,6 +222,8 @@ def _build_classic_xref_and_trailer(
     )
     if info_ref is not None:
         trailer[NameObject("/Info")] = IndirectObject(info_ref.idnum, info_ref.generation, info_ref.pdf)
+    if doc_id is not None:
+        trailer[NameObject("/ID")] = doc_id
     out.extend(b"trailer\n")
     out.extend(_serialize_pdf_object(trailer))
     out.extend(f"\nstartxref\n{xref_offset}\n%%EOF\n".encode("ascii"))
@@ -236,6 +239,7 @@ def _build_xref_stream(
     prev_xref: int,
     root_ref: IndirectObject,
     info_ref: IndirectObject | None,
+    doc_id: ArrayObject | None,
 ) -> bytes:
     all_entries = sorted([*entries, (xref_obj_num, xref_offset)])
     index_arr = ArrayObject()
@@ -258,6 +262,8 @@ def _build_xref_stream(
     )
     if info_ref is not None:
         xref_dict[NameObject("/Info")] = IndirectObject(info_ref.idnum, info_ref.generation, info_ref.pdf)
+    if doc_id is not None:
+        xref_dict[NameObject("/ID")] = doc_id
 
     out = bytearray()
     out.extend(f"{xref_obj_num} 0 obj\n".encode("ascii"))
@@ -308,6 +314,10 @@ def sign_pdf(
 
     root_ref = dict.__getitem__(reader.trailer, "/Root")
     info_ref = dict.get(reader.trailer, "/Info") if isinstance(dict.get(reader.trailer, "/Info"), IndirectObject) else None
+    raw_id = dict.get(reader.trailer, "/ID")
+    if hasattr(raw_id, "get_object"):
+        raw_id = raw_id.get_object()
+    doc_id = raw_id if isinstance(raw_id, ArrayObject) and len(raw_id) == 2 else None
     page0_ref = reader.pages[0].indirect_reference
     if not isinstance(root_ref, IndirectObject) or page0_ref is None:
         raise MalformedPdfError("PDF catalog or first page reference is missing.")
@@ -423,6 +433,7 @@ def sign_pdf(
                 prev_xref=prev_xref,
                 root_ref=root_ref,
                 info_ref=info_ref,
+                doc_id=doc_id,
             )
         )
     else:
@@ -433,6 +444,7 @@ def sign_pdf(
                 prev_xref=prev_xref,
                 root_ref=root_ref,
                 info_ref=info_ref,
+                doc_id=doc_id,
                 xref_offset=xref_offset,
             )
         )

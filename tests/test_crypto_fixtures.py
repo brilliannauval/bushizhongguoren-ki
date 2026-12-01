@@ -152,6 +152,12 @@ def test_benchmark_script_json_and_acrobat_export(tmp_path: Path):
     assert payload["all_trd_latency_targets_met"] is True
     assert payload["digest_preservation"]["exact_signed_bytes_preserved"] is True
     assert payload["digest_preservation"]["shared_verification_status"] == "valid"
+    assert "pdfsig_checks" in payload
+    if payload["pdfsig_checks"].get("available"):
+        assert payload["pdfsig_checks"]["intact_signature_valid"] is True
+        assert payload["pdfsig_checks"]["intact_total_document"] is True
+        assert payload["pdfsig_checks"]["modified_digest_mismatch"] is True
+        assert payload["pdfsig_checks"]["unsigned_no_signatures"] is True
     assert "keygen_encryption_rsa2048" in payload["timings"]
     assert "a3_pdf_sign_small" in payload["timings"]
     assert "a3_pdf_verify_small" in payload["timings"]

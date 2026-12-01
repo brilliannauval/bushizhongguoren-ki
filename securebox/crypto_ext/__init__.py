@@ -70,6 +70,11 @@ from .fixtures import (
     build_a2_fixtures,
     build_a3_fixtures,
 )
+from .rsa_sig import (
+    emsa_pkcs1_v1_5_encode_sha256,
+    rsassa_pkcs1_v1_5_sign_sha256,
+    rsassa_pkcs1_v1_5_verify_sha256,
+)
 
 __all__ = [
     "A2FixtureBundle",
@@ -109,6 +114,7 @@ __all__ = [
     "build_detached_cms",
     "build_sbkey_package",
     "build_self_signed_certificate",
+    "emsa_pkcs1_v1_5_encode_sha256",
     "extract_x509_info",
     "generate_user_keypair",
     "grant_content_aad",
@@ -119,6 +125,8 @@ __all__ = [
     "open_private_key",
     "open_signed_artifact",
     "parse_sbkey_package",
+    "rsassa_pkcs1_v1_5_sign_sha256",
+    "rsassa_pkcs1_v1_5_verify_sha256",
     "seal_grant_content",
     "seal_grant_key_at_rest",
     "seal_private_key",

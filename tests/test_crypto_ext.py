@@ -35,6 +35,7 @@ from securebox.crypto_ext import (
     SignerReport,
     UserKeyContext,
     extract_x509_info,
+    emsa_pkcs1_v1_5_encode_sha256,
     generate_user_keypair,
     grant_content_aad,
     grant_key_aad,
@@ -44,6 +45,8 @@ from securebox.crypto_ext import (
     open_private_key,
     open_signed_artifact,
     parse_sbkey_package,
+    rsassa_pkcs1_v1_5_sign_sha256,
+    rsassa_pkcs1_v1_5_verify_sha256,
     seal_grant_content,
     seal_grant_key_at_rest,
     seal_private_key,
@@ -363,3 +366,77 @@ def test_crypto_ext_has_no_database_or_http_dependencies():
                     assert not alias.name.startswith(forbidden), f"{py_file.name} imports {alias.name}"
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert not node.module.startswith(forbidden), f"{py_file.name} imports {node.module}"
+
+
+def test_crypto_ext_uses_no_external_signature_libraries():
+    package_dir = Path(__file__).resolve().parents[1] / "securebox" / "crypto_ext"
+    forbidden = (
+        "Crypto.Signature",
+        "Cryptodome.Signature",
+        "cryptography",
+        "pyhanko",
+        "endesive",
+        "asn1crypto",
+        "oscrypto",
+        "OpenSSL",
+        "ssl",
+    )
+    for py_file in package_dir.glob("*.py"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith(forbidden), f"{py_file.name} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith(forbidden), f"{py_file.name} imports {node.module}"
+                for alias in node.names:
+                    full = f"{node.module}.{alias.name}"
+                    assert not full.startswith(forbidden), f"{py_file.name} imports {full}"
+
+
+def test_own_rsassa_pkcs1_v1_5_matches_reference_and_rejects_forgeries():
+    from securebox.crypto_ext.asn1 import der_null, der_octet_string, der_oid, der_sequence
+
+    sig = generate_user_keypair("signing", owner_label="rfc8017_test")
+    priv_rsa = RSA.import_key(sig.private_key_der)
+    pub_rsa = RSA.import_key(sig.public_key_pem)
+    msg = b"SecureBox Assignment 3 RFC 8017 test payload\nwith binary \x00\xff bytes"
+
+    own_sig = rsassa_pkcs1_v1_5_sign_sha256(priv_rsa, msg)
+    ref_sig = pkcs1_15.new(priv_rsa).sign(SHA256.new(msg))
+    assert own_sig == ref_sig
+    assert rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, msg, own_sig) is True
+
+    # Negative controls: wrong message, flipped bit, wrong length, s >= n.
+    assert rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, msg + b"!", own_sig) is False
+    mutated = bytearray(own_sig)
+    mutated[0] ^= 0x01
+    assert rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, msg, bytes(mutated)) is False
+    assert rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, msg, own_sig[:-1]) is False
+    assert rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, msg, own_sig + b"\x00") is False
+    assert rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, msg, int(pub_rsa.n).to_bytes(256, "big")) is False
+    assert rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, msg, b"\xff" * 256) is False
+
+    # Synthetic Bleichenbacher e=3 prefix-match forgery (short PS + non-zero trailing garbage) must fail.
+    digest_info = der_sequence(
+        der_sequence(der_oid("2.16.840.1.101.3.4.2.1"), der_null()),
+        der_octet_string(hashlib.sha256(msg).digest()),
+    )
+    forged_prefix = b"\x00\x01" + (b"\xff" * 8) + b"\x00" + digest_info
+    base = int.from_bytes(forged_prefix + b"\x00" * (256 - len(forged_prefix)), "big")
+    # Ceiling integer cube root via binary search
+    lo, hi = 0, 1 << 700
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if mid**3 < base:
+            lo = mid + 1
+        else:
+            hi = mid
+    forged_s = lo
+    e3_mod = (1 << 2047) | 3
+    assert forged_s**3 < e3_mod
+    forged_em = (forged_s**3).to_bytes(256, "big")
+    assert forged_em.startswith(forged_prefix)
+    assert forged_em != emsa_pkcs1_v1_5_encode_sha256(msg, 256)
+    e3_pub = RSA.construct((e3_mod, 3))
+    assert rsassa_pkcs1_v1_5_verify_sha256(e3_pub, msg, forged_s.to_bytes(256, "big")) is False

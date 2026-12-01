@@ -6,9 +6,7 @@ import hmac
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from Crypto.Hash import SHA256
 from Crypto.PublicKey import RSA
-from Crypto.Signature import pkcs1_15
 
 from .asn1 import (
     TAG_INTEGER,
@@ -34,6 +32,7 @@ from .asn1 import (
 )
 from .errors import PdfSigningError, UnsupportedPdfError
 from .keys import extract_x509_info
+from .rsa_sig import rsassa_pkcs1_v1_5_sign_sha256, rsassa_pkcs1_v1_5_verify_sha256
 
 OID_ID_DATA = "1.2.840.113549.1.7.1"
 OID_SIGNED_DATA = "1.2.840.113549.1.7.2"
@@ -92,7 +91,7 @@ def build_detached_cms(
 
     # RFC 5652 §5.4: sign the DER SET encoding (tag 0x31) of signedAttrs, then embed as [0] IMPLICIT (0xA0).
     signed_attrs_for_hash = der_tlv(TAG_SET, sorted_attrs)
-    signature = pkcs1_15.new(rsa_key).sign(SHA256.new(signed_attrs_for_hash))
+    signature = rsassa_pkcs1_v1_5_sign_sha256(rsa_key, signed_attrs_for_hash)
 
     issuer_and_serial = der_sequence(
         bytes(cert_info["issuer_der"]),
@@ -259,8 +258,7 @@ def verify_detached_cms(cms_der: bytes, computed_content_digest: bytes) -> CmsVe
     signed_attrs_der = der_tlv(TAG_SET, signed_attrs_node.value)
     try:
         pub_rsa = RSA.import_key(bytes(matched_cert["spki_der"]))
-        pkcs1_15.new(pub_rsa).verify(SHA256.new(signed_attrs_der), si[5].value)
-        sig_valid = True
+        sig_valid = rsassa_pkcs1_v1_5_verify_sha256(pub_rsa, signed_attrs_der, si[5].value)
     except (ValueError, TypeError):
         sig_valid = False
 

@@ -8,9 +8,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from Crypto.Hash import SHA256
 from Crypto.PublicKey import RSA
-from Crypto.Signature import pkcs1_15
 
 from ..envelope import EnvelopeError, open_payload, seal_payload
 from .asn1 import (
@@ -38,6 +36,7 @@ from .asn1 import (
 )
 from .contexts import UserKeyContext, user_key_aad
 from .errors import KeyGenerationError, KeyWrapError
+from .rsa_sig import rsassa_pkcs1_v1_5_sign_sha256
 
 RSA_KEY_BITS = 2048
 RSA_PUBLIC_EXPONENT = 65537
@@ -145,7 +144,7 @@ def build_self_signed_certificate(
         spki_der,
         der_explicit(3, extensions),
     )
-    signature = pkcs1_15.new(rsa_key).sign(SHA256.new(tbs_cert))
+    signature = rsassa_pkcs1_v1_5_sign_sha256(rsa_key, tbs_cert)
     return der_sequence(tbs_cert, sig_alg, der_bit_string(signature, unused_bits=0))
 
 
