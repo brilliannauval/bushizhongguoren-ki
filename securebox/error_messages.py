@@ -37,6 +37,9 @@ ERROR_MESSAGES = {
     "active_job_exists": "Another upload or comparison is still running. Wait for it to finish, then try again.",
     "rate_limited": "You've tried this too many times. Wait a little while, then try again.",
     "invalid_state": "This item isn't ready for that action yet. Wait for its upload or processing to finish, then try again.",
+    "publication_exists": "This file already has a listing. Edit it from My publications.",
+    "request_already_open": "You already have an open request for this file.",
+    "item_not_ready": "Choose a file that has finished uploading and processing.",
     "service_unavailable": "SecureBox can't reach a required service right now. Wait a moment and try again.",
     "internal_error": "Something went wrong while completing your request. Try again. If it keeps happening, contact the project maintainer.",
 }

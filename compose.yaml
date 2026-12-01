@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
 
   gateway:
-    image: nginx:1.27-alpine
+    image: nginx:1.30.8-alpine
     ports:
       - "127.0.0.1:${SECUREBOX_HTTP_PORT:-8080}:80"
     volumes:

@@ -148,16 +148,18 @@ def check_rate_limit(
         statement = insert(table).values(**values).on_conflict_do_update(
             index_elements=[table.c.subject_digest, table.c.action, table.c.window_start],
             set_={"count": table.c.count + 1},
+            where=table.c.count < limit,
         ).returning(table.c.count)
-        count = int(db.scalar(statement))
+        count = db.scalar(statement)
     elif dialect == "postgresql":
         from sqlalchemy.dialects.postgresql import insert
 
         statement = insert(table).values(**values).on_conflict_do_update(
             index_elements=[table.c.subject_digest, table.c.action, table.c.window_start],
             set_={"count": table.c.count + 1},
+            where=table.c.count < limit,
         ).returning(table.c.count)
-        count = int(db.scalar(statement))
+        count = db.scalar(statement)
     else:
         query = select(RateCounter).where(
             RateCounter.subject_digest == digest,
@@ -169,11 +171,14 @@ def check_rate_limit(
             counter = RateCounter(**values)
             db.add(counter)
             db.flush()
-        else:
+            count = counter.count
+        elif counter.count < limit:
             counter.count += 1
-        count = counter.count
+            count = counter.count
+        else:
+            count = None
     retry_after = max(1, window_start + window_seconds - now)
-    return count <= limit, retry_after
+    return count is not None and count <= limit, retry_after
 
 
 def get_rate_count(

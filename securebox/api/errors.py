@@ -22,8 +22,14 @@ def _deny(status: int, code: str):
 
 
 _DOMAIN_ERROR_STATUS = {
+    "conflict": 409,
+    "invalid_request": 400,
     "active_job_exists": 409,
     "invalid_state": 409,
+    "item_not_ready": 409,
+    "publication_exists": 409,
+    "request_already_open": 409,
+    "service_unavailable": 503,
     "not_found": 404,
     "storage_quota_exceeded": 409,
 }
@@ -36,7 +42,8 @@ async def domain_error_handler(request: Request, exc: DomainError):
     if status is None:
         status, code = 500, "internal_error"
     request_id = getattr(request.state, "request_id", "")
-    return JSONResponse(status_code=status, content={"error": {"code": code, "message": error_message(code), "request_id": request_id}})
+    headers = {"Retry-After": "1"} if status == 503 else None
+    return JSONResponse(status_code=status, headers=headers, content={"error": {"code": code, "message": error_message(code), "request_id": request_id}})
 
 
 async def api_error_handler(request: Request, exc: ApiError):

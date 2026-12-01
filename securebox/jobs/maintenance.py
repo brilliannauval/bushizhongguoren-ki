@@ -7,7 +7,10 @@ from sqlalchemy import delete, func, or_, select
 
 from ..config import Settings
 from ..database import SessionLocal
-from ..models import BenchmarkRun, Item, Job, ObjectCleanup, RateCounter, SessionRecord, User, UserWorkSlot, now_utc
+from ..models import (
+    AccessRequest, BenchmarkRun, Item, Job, ObjectCleanup, Publication,
+    RateCounter, SessionRecord, User, UserWorkSlot, now_utc,
+)
 from ..storage import PrivateObjectStore
 from .common import _release_slot, enqueue_object_cleanup
 
@@ -70,6 +73,11 @@ def cleanup_tombstones(store: PrivateObjectStore) -> int:
             for run in runs:
                 _release_slot(db, run.owner_id, run.id)
                 db.delete(run)
+            publication_id = db.scalar(
+                delete(Publication).where(Publication.item_id == item.id).returning(Publication.id)
+            )
+            if publication_id:
+                db.execute(delete(AccessRequest).where(AccessRequest.publication_id == publication_id))
             db.delete(item)
         db.commit()
     cleanup_deleted_accounts()
@@ -84,6 +92,7 @@ def cleanup_deleted_accounts() -> None:
             has_cleanup = db.scalar(select(ObjectCleanup.object_key).where(ObjectCleanup.owner_id == user.id).limit(1))
             has_work = db.scalar(select(UserWorkSlot.owner_id).where(UserWorkSlot.owner_id == user.id).limit(1))
             if not has_items and not has_cleanup and not has_work:
+                db.execute(delete(AccessRequest).where(AccessRequest.requester_id == user.id))
                 db.delete(user)
         db.commit()
 
@@ -102,7 +111,11 @@ def cleanup_ephemeral_records() -> None:
 def expire_old_items(settings: Settings, store: PrivateObjectStore) -> None:
     cutoff = now_utc() - timedelta(days=settings.item_ttl_days)
     with SessionLocal() as db:
-        items = db.scalars(select(Item).where(Item.status != "deleted", Item.created_at < cutoff)).all()
+        items = db.scalars(
+            select(Item)
+            .where(Item.status != "deleted", Item.created_at < cutoff)
+            .order_by(Item.owner_id, Item.id)
+        ).all()
         for item in items:
             db.scalar(select(User.id).where(User.id == item.owner_id).with_for_update())
             item.status = "deleted"
